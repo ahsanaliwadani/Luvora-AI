@@ -98,6 +98,10 @@ Environment="OLLAMA_NUM_PARALLEL=1"
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_KEEP_ALIVE=10m"
 EOF
+  if id ollama >/dev/null 2>&1; then
+    mkdir -p /usr/share/ollama/.ollama
+    chown -R ollama:ollama /usr/share/ollama
+  fi
   systemctl daemon-reload
   systemctl enable ollama
   systemctl restart ollama
