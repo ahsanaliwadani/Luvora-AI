@@ -245,3 +245,28 @@ def test_prompt_leak_cleaner_and_short_greeting_rag_skip():
     assert is_short_greeting("Salam!") is True
     assert is_short_greeting("Aaj office mein boss se bahut msla hua tha yaar") is False
     assert is_short_greeting("Can you explain EasyPaisa refund policy?") is False
+
+
+def test_whatsapp_newsletter_and_lid_handling(db):
+    """Ignore @newsletter channels and accept @lid privacy JIDs cleanly."""
+    _WA_RATE_BUCKETS.clear()
+    app_state = SimpleNamespace(telegram_apps={})
+    res_news = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            app_state,
+            {"event": "message", "payload": {"from": "120363999999@newsletter", "body": "update"}},
+            send_reply=False,
+        )
+    )
+    assert res_news["ignored"] == "group_or_status"
+
+    res_lid = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            app_state,
+            {"event": "message", "payload": {"from": "19485729104@lid", "body": "menu"}},
+            send_reply=False,
+        )
+    )
+    assert res_lid["ok"] is True and res_lid["action"] == "menu"

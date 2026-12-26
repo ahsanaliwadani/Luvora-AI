@@ -103,9 +103,17 @@ async def waha_send_text(chat_id: str, text: str) -> bool:
                 headers=_waha_headers(),
                 json=payload,
             )
-            return resp.status_code in {200, 201}
+            if resp.status_code not in {200, 201}:
+                logger.warning(
+                    "WAHA sendText rejected HTTP %s for %s: %s",
+                    resp.status_code,
+                    chat_id[-12:],
+                    redact_secrets((resp.text or "")[:200]),
+                )
+                return False
+            return True
     except Exception as exc:
-        logger.debug("WAHA sendText failed for %s: %s", chat_id, redact_secrets(str(exc)))
+        logger.warning("WAHA sendText failed for %s: %s", chat_id[-12:], redact_secrets(str(exc)))
         return False
 
 
@@ -137,9 +145,9 @@ async def waha_get_session_status() -> dict[str, Any]:
                 headers=_waha_headers(),
             )
             if resp.status_code == 404:
-                return {"reachable": True, "status": "STOPPED", "session": session_name}
+                return {"reachable": True, "status": "STOPPED", "session": session_name, "enabled": bool(settings.whatsapp_enabled)}
             if resp.status_code != 200:
-                return {"reachable": False, "status": f"HTTP_{resp.status_code}", "session": session_name}
+                return {"reachable": False, "status": f"HTTP_{resp.status_code}", "session": session_name, "enabled": bool(settings.whatsapp_enabled)}
             data = resp.json() if resp.content else {}
             me = data.get("me") if isinstance(data.get("me"), dict) else {}
             return {
@@ -419,7 +427,12 @@ async def handle_whatsapp_incoming(
         return {"ok": True, "ignored": "from_me"}
 
     raw_from = str(msg.get("from") or "").strip()
-    if not raw_from or raw_from.endswith("@g.us") or raw_from == "status@broadcast":
+    if (
+        not raw_from
+        or raw_from.endswith("@g.us")
+        or raw_from.endswith("@newsletter")
+        or raw_from == "status@broadcast"
+    ):
         return {"ok": True, "ignored": "group_or_status"}
 
     norm_phone = _normalize_wa_phone(raw_from)
@@ -430,7 +443,7 @@ async def handle_whatsapp_incoming(
     if not _wa_rate_allowed(norm_phone, settings.waha_rate_limit_per_user_per_minute):
         return {"ok": True, "ignored": "rate_limited"}
 
-    raw_text = strip_invisible_chars(str(msg.get("body") or msg.get("caption") or "")).strip()
+    raw_text = strip_invisible_chars(str(msg.get("body") or msg.get("caption") or msg.get("text") or "")).strip()
     has_media = bool(msg.get("hasMedia"))
     media_obj = msg.get("media") if isinstance(msg.get("media"), dict) else {}
     media_url = str(media_obj.get("url") or "").strip()
@@ -441,9 +454,13 @@ async def handle_whatsapp_incoming(
     if active_bot not in {"alina", "ryan"}:
         active_bot = "alina"
 
+    last_sent = {"ok": False}
+
     async def _reply(text: str) -> str:
         if send_reply:
-            await waha_send_text(norm_phone, text)
+            last_sent["ok"] = await waha_send_text(norm_phone, text)
+            if not last_sent["ok"]:
+                logger.warning("Failed to deliver WhatsApp reply to %s (len=%d)", norm_phone[-12:], len(text or ""))
         return text
 
     # 1) Payment Screenshot Image Upload -> auto pending order + Telegram Admin alert
@@ -583,10 +600,21 @@ async def handle_whatsapp_incoming(
         if send_reply:
             await waha_set_typing(norm_phone, False)
 
+    reply_out = await _reply(turn.reply_text)
+    logger.info(
+        "WhatsApp chat handled from=%s bot=%s ok=%s lang=%s send_reply=%s sent=%s",
+        norm_phone[-12:],
+        active_bot,
+        turn.ok,
+        turn.detected_language,
+        send_reply,
+        last_sent["ok"],
+    )
     return {
         "ok": turn.ok,
         "action": "chat",
         "bot_key": active_bot,
         "detected_language": turn.detected_language,
-        "reply": await _reply(turn.reply_text),
+        "sent": last_sent["ok"],
+        "reply": reply_out,
     }

@@ -114,7 +114,8 @@ def create_app() -> FastAPI:
     )
 
     if settings.allowed_hosts_list and "*" not in settings.allowed_hosts_list:
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts_list + ["testserver"])
+        allowed = list(dict.fromkeys([*settings.allowed_hosts_list, "127.0.0.1", "localhost", "testserver"]))
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

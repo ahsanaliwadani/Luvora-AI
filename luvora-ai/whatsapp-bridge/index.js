@@ -19,10 +19,18 @@ const {
   useMultiFileAuthState,
 } = require("@whiskeysockets/baileys");
 
-// Zero-dependency .env loader so PM2 always inherits WAHA_API_KEY / WAHA_WEBHOOK_SECRET
+// Zero-dependency .env loader so PM2 always stays in sync with .env keys even after restarts
 function loadDotEnv(envPath) {
   if (!fs.existsSync(envPath)) return;
   const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+  const syncKeys = new Set([
+    "WAHA_API_KEY",
+    "WAHA_WEBHOOK_SECRET",
+    "WAHA_WEBHOOK_URL",
+    "WAHA_SESSION",
+    "WAHA_PORT",
+    "WAHA_HOST",
+  ]);
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
@@ -33,7 +41,7 @@ function loadDotEnv(envPath) {
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (!process.env[key] && val !== "") {
+    if (val !== "" && (!process.env[key] || syncKeys.has(key))) {
       process.env[key] = val;
     }
   }
@@ -50,12 +58,37 @@ const WEBHOOK_SECRET = (process.env.WAHA_WEBHOOK_SECRET || "").trim();
 const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(__dirname, "..", "waha_sessions", "baileys_auth"));
 const MAX_MEDIA_BYTES = 5 * 1024 * 1024; // 5 MB cap
 const MEDIA_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const WEBHOOK_TIMEOUT_MS = 90 * 1000; // 90s for 1-OCPU Ollama replies
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 const logger = pino({ level: process.env.WA_LOG_LEVEL || "warn" });
 const app = express();
 app.use(express.json({ limit: "2mb" }));
+
+// Per-chat promise queue so one slow AI reply preserves ordering without blocking other chats
+const chatQueues = new Map();
+function enqueueForChat(chatKey, fn) {
+  const prev = chatQueues.get(chatKey) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(fn)
+    .catch((err) => {
+      console.error(`[WA-Bridge] Handler error (${maskJid(chatKey)}):`, String(err && err.message));
+    })
+    .finally(() => {
+      if (chatQueues.get(chatKey) === next) chatQueues.delete(chatKey);
+    });
+  chatQueues.set(chatKey, next);
+}
+
+function maskJid(jid) {
+  const val = String(jid || "");
+  if (!val.includes("@")) return val.slice(-4);
+  const [local, domain] = val.split("@", 2);
+  const tail = local.length > 4 ? `***${local.slice(-4)}` : local;
+  return `${tail}@${domain}`;
+}
 
 // Runtime state
 let sock = null;
@@ -126,27 +159,86 @@ function toWahaFrom(jid) {
 }
 
 async function forwardWebhook(body) {
+  const fromMasked = maskJid(body && body.payload && body.payload.from);
   try {
     const headers = { "Content-Type": "application/json" };
     if (WEBHOOK_SECRET) headers["X-WAHA-Secret"] = WEBHOOK_SECRET;
-    await fetch(WEBHOOK_URL, {
+    const resp = await fetch(WEBHOOK_URL, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => "");
+      console.error(
+        `[WA-Bridge] Webhook rejected HTTP ${resp.status} for ${fromMasked} -> ${errBody.slice(0, 240)}`
+      );
+      return;
+    }
+    const data = await resp.json().catch(() => null);
+    console.log(
+      `[WA-Bridge] Webhook OK (${resp.status}) from=${fromMasked} action=${(data && data.action) || (data && data.ignored) || "ok"} sent=${data && data.sent}`
+    );
   } catch (err) {
-    logger.warn({ err: String(err && err.message) }, "Webhook forward failed");
+    console.error(`[WA-Bridge] Webhook forward FAILED for ${fromMasked}:`, String(err && err.message));
   }
 }
 
-function extractText(msg) {
-  const content = msg && msg.message ? msg.message : {};
+function unwrapMessageContent(rawMessage) {
+  let content = rawMessage || null;
+  for (let i = 0; i < 5 && content && typeof content === "object"; i++) {
+    if (content.ephemeralMessage && content.ephemeralMessage.message) {
+      content = content.ephemeralMessage.message;
+      continue;
+    }
+    if (content.viewOnceMessage && content.viewOnceMessage.message) {
+      content = content.viewOnceMessage.message;
+      continue;
+    }
+    if (content.viewOnceMessageV2 && content.viewOnceMessageV2.message) {
+      content = content.viewOnceMessageV2.message;
+      continue;
+    }
+    if (content.viewOnceMessageV2Extension && content.viewOnceMessageV2Extension.message) {
+      content = content.viewOnceMessageV2Extension.message;
+      continue;
+    }
+    if (content.documentWithCaptionMessage && content.documentWithCaptionMessage.message) {
+      content = content.documentWithCaptionMessage.message;
+      continue;
+    }
+    if (content.deviceSentMessage && content.deviceSentMessage.message) {
+      content = content.deviceSentMessage.message;
+      continue;
+    }
+    if (content.editedMessage && content.editedMessage.message) {
+      const inner = content.editedMessage.message;
+      if (inner.protocolMessage && inner.protocolMessage.editedMessage) {
+        content = inner.protocolMessage.editedMessage;
+        continue;
+      }
+      content = inner;
+      continue;
+    }
+    break;
+  }
+  return content && typeof content === "object" ? content : {};
+}
+
+function extractText(content) {
+  if (!content || typeof content !== "object") return "";
   if (content.conversation) return content.conversation;
   if (content.extendedTextMessage && content.extendedTextMessage.text) return content.extendedTextMessage.text;
   if (content.imageMessage && content.imageMessage.caption) return content.imageMessage.caption;
   if (content.videoMessage && content.videoMessage.caption) return content.videoMessage.caption;
   if (content.documentMessage && content.documentMessage.caption) return content.documentMessage.caption;
+  if (content.buttonsResponseMessage && content.buttonsResponseMessage.selectedDisplayText) {
+    return content.buttonsResponseMessage.selectedDisplayText;
+  }
+  if (content.listResponseMessage && content.listResponseMessage.title) {
+    return content.listResponseMessage.title;
+  }
   return "";
 }
 
@@ -196,12 +288,14 @@ async function startSocket() {
           id: toWahaFrom(u.id || ""),
           pushName: u.name || u.notify || "",
         };
+        console.log(`[WA-Bridge] Connected (WORKING) as ${maskJid(meInfo.id)} name="${meInfo.pushName}"`);
       }
       if (connection === "close") {
         const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
           ? lastDisconnect.error.output.statusCode
           : 0;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
+        console.warn(`[WA-Bridge] Connection closed code=${statusCode} loggedOut=${loggedOut}`);
         meInfo = { id: "", pushName: "" };
         if (loggedOut) {
           latestQr = "";
@@ -224,19 +318,35 @@ async function startSocket() {
     nextSock.ev.on("messages.upsert", async ({ messages, type }) => {
       if (type !== "notify" || !Array.isArray(messages)) return;
       for (const msg of messages) {
-        if (!msg || !msg.key || msg.key.fromMe) continue;
-        const remoteJid = String(msg.key.remoteJid || "");
-        if (!remoteJid || remoteJid.endsWith("@g.us") || remoteJid === "status@broadcast") continue;
+        if (!msg || !msg.key) continue;
+        if (msg.key.fromMe) continue;
 
-        const bodyText = String(extractText(msg) || "").trim();
-        const imageMsg = msg.message && msg.message.imageMessage ? msg.message.imageMessage : null;
+        const rawRemoteJid = String(msg.key.remoteJid || "").trim();
+        const remoteJidAlt = String(msg.key.remoteJidAlt || "").trim();
+        if (
+          !rawRemoteJid ||
+          rawRemoteJid.endsWith("@g.us") ||
+          rawRemoteJid.endsWith("@newsletter") ||
+          rawRemoteJid === "status@broadcast"
+        ) {
+          continue;
+        }
+
+        // Prefer phone-number JID (@s.whatsapp.net) when Baileys provides remoteJidAlt alongside @lid
+        const effectiveJid =
+          remoteJidAlt && remoteJidAlt.endsWith("@s.whatsapp.net") ? remoteJidAlt : rawRemoteJid;
+
+        const content = unwrapMessageContent(msg.message);
+        const bodyText = String(extractText(content) || "").trim();
+        const imageMsg = content && content.imageMessage ? content.imageMessage : null;
         let hasMedia = false;
         let media = undefined;
 
         if (imageMsg) {
           try {
+            const mediaMsg = content === msg.message ? msg : { ...msg, message: content };
             const buf = await downloadMediaMessage(
-              msg,
+              mediaMsg,
               "buffer",
               {},
               { logger, reuploadRequest: nextSock.updateMediaMessage }
@@ -253,32 +363,43 @@ async function startSocket() {
               };
             }
           } catch (err) {
-            logger.warn({ err: String(err && err.message) }, "Failed to download WhatsApp image");
+            console.warn("[WA-Bridge] Failed to download image:", String(err && err.message));
           }
         }
 
-        if (!bodyText && !hasMedia) continue;
+        if (!bodyText && !hasMedia) {
+          const keys = Object.keys(msg.message || {}).join(",") || "none";
+          console.log(`[WA-Bridge] Ignored empty/non-text msg from=${maskJid(effectiveJid)} types=${keys}`);
+          continue;
+        }
 
-        await forwardWebhook({
-          event: "message",
-          session: SESSION_NAME,
-          payload: {
-            from: toWahaFrom(remoteJid),
-            fromMe: false,
-            body: bodyText,
-            caption: bodyText,
-            hasMedia,
-            media,
-            _data: {
-              notifyName: msg.pushName || "",
+        const wahaFrom = toWahaFrom(effectiveJid);
+        console.log(
+          `[WA-Bridge] Incoming msg from=${maskJid(wahaFrom)} (raw=${maskJid(rawRemoteJid)}) textLen=${bodyText.length} hasMedia=${hasMedia}`
+        );
+
+        enqueueForChat(wahaFrom, () =>
+          forwardWebhook({
+            event: "message",
+            session: SESSION_NAME,
+            payload: {
+              from: wahaFrom,
+              fromMe: false,
+              body: bodyText,
+              caption: bodyText,
+              hasMedia,
+              media,
+              _data: {
+                notifyName: msg.pushName || "",
+              },
             },
-          },
-        });
+          })
+        );
       }
     });
   } catch (err) {
     sessionStatus = "FAILED";
-    logger.error({ err: String(err && err.message) }, "Baileys start failed");
+    console.error("[WA-Bridge] Baileys start failed:", String(err && err.message));
     if (!isShuttingDown) {
       reconnectTimer = setTimeout(() => {
         startSocket().catch(() => {});
@@ -359,12 +480,15 @@ app.post("/api/sendText", requireApiKey, async (req, res) => {
     return res.status(400).json({ error: "chatId and text are required." });
   }
   if (!sock || sessionStatus !== "WORKING") {
+    console.warn(`[WA-Bridge] sendText refused (status=${sessionStatus}) to=${maskJid(jid)}`);
     return res.status(503).json({ error: `WhatsApp session not connected (${sessionStatus}).` });
   }
   try {
     const sent = await sock.sendMessage(jid, { text });
+    console.log(`[WA-Bridge] Sent reply to=${maskJid(jid)} len=${text.length}`);
     return res.json({ ok: true, id: sent && sent.key ? sent.key.id : "" });
   } catch (err) {
+    console.error(`[WA-Bridge] sendText FAILED to=${maskJid(jid)}:`, String(err && err.message));
     return res.status(500).json({ error: String(err && err.message) });
   }
 });
@@ -403,7 +527,9 @@ app.get("/api/media/:mediaId", requireApiKey, (req, res) => {
 });
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`Luvora ARM64 WhatsApp Bridge (Baileys) listening on http://${HOST}:${PORT} (arch=${process.arch})`);
+  console.log(
+    `[WA-Bridge] Listening on http://${HOST}:${PORT} (arch=${process.arch}) webhook=${WEBHOOK_URL} hasApiKey=${Boolean(API_KEY)} hasWebhookSecret=${Boolean(WEBHOOK_SECRET)}`
+  );
   startSocket().catch(() => {});
 });
 
