@@ -1,23 +1,24 @@
-"use strict";
-
 /**
- * Luvora AI — ARM64-Native Lightweight WhatsApp Bridge (@whiskeysockets/baileys)
+ * Luvora AI — ARM64-Native Lightweight WhatsApp Bridge (@whiskeysockets/baileys v7+)
  * Exposes WAHA-compatible endpoints strictly on 127.0.0.1:3000 (~60-80MB RAM on aarch64).
  */
 
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const express = require("express");
-const pino = require("pino");
-const QRCode = require("qrcode");
-const {
-  default: makeWASocket,
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import express from "express";
+import pino from "pino";
+import QRCode from "qrcode";
+import baileys, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
-} = require("@whiskeysockets/baileys");
+} from "@whiskeysockets/baileys";
+
+const makeWASocket = typeof baileys === "function" ? baileys : baileys.default;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Zero-dependency .env loader so PM2 always stays in sync with .env keys even after restarts
 function loadDotEnv(envPath) {
@@ -153,7 +154,12 @@ function normalizeJid(raw) {
 }
 
 function toWahaFrom(jid) {
-  const val = String(jid || "").trim();
+  let val = String(jid || "").trim();
+  if (val.includes("@")) {
+    const [local, domain] = val.split("@", 2);
+    const cleanLocal = local.split(":", 1)[0];
+    val = `${cleanLocal}@${domain}`;
+  }
   if (val.endsWith("@s.whatsapp.net")) return val.replace("@s.whatsapp.net", "@c.us");
   return val;
 }
@@ -269,6 +275,13 @@ async function startSocket() {
       browser: ["Luvora AI", "Chrome", "1.0.0"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: false,
+      shouldIgnoreJid: (jid) =>
+        !jid ||
+        jid.endsWith("@g.us") ||
+        jid.endsWith("@newsletter") ||
+        jid === "status@broadcast",
+      getMessage: async () => undefined,
     });
 
     sock = nextSock;

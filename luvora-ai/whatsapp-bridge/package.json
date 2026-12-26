@@ -3,12 +3,13 @@
   "version": "1.0.0",
   "description": "ARM64-native lightweight Baileys WhatsApp bridge with WAHA-compatible API for Luvora AI",
   "main": "index.js",
+  "type": "module",
   "private": true,
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@whiskeysockets/baileys": "^7.2.4",
     "express": "^4.21.1",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4"
