@@ -447,3 +447,64 @@ def test_groq_only_default_skips_ollama_and_returns_friendly_cooldown_message(cl
     assert cat_resp.json()["ollama_disabled"] is True
     assert cat_resp.json()["ollama_reachable"] is False
 
+
+def test_404_deprecated_model_auto_discovers_live_models(monkeypatch):
+    """HTTP 404 model_not_found triggers GET /openai/v1/models, auto-heals models, and completes both key test and chat."""
+    from app.services.cloud_ai_router import normalize_groq_model
+
+    assert normalize_groq_model("llama-3.3-70b-versatile") == "openai/gpt-oss-120b"
+    assert normalize_groq_model("llama-3.1-8b-instant") == "openai/gpt-oss-20b"
+
+    cloud_ai_router.configure(
+        keys=_TEST_KEYS,
+        mode="groq_only",
+        primary_model="retired-model-old",
+        fast_model="retired-fast-old",
+    )
+    # Bypass configure() normalization intentionally to test live HTTP 404 recovery
+    cloud_ai_router.primary_model = "retired-model-old"
+    cloud_ai_router.fast_model = "retired-fast-old"
+
+    async def fake_get(self, url, headers=None, timeout=None):
+        assert "openai/v1/models" in str(url)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "whisper-large-v3", "active": True},
+                    {"id": "meta-llama/llama-4-scout-17b-16e-instruct", "active": True},
+                    {"id": "openai/gpt-oss-20b", "active": True},
+                ]
+            },
+            request=httpx.Request("GET", str(url)),
+        )
+
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
+        model = (json or {}).get("model", "")
+        if "retired" in model:
+            return _mock_response(
+                404,
+                {"error": {"message": f"The model `{model}` does not exist.", "code": "model_not_found"}},
+            )
+        return _groq_ok("Haan jaan, sab bilkul set chal raha hai!")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    # 1. Key tester heals HTTP 404 via /models and reports Valid with discovered model
+    test_results = asyncio.run(cloud_ai_router.test_all_keys(_TEST_KEYS[:2]))
+    assert all(r["status"] == "valid" for r in test_results)
+    assert "openai/gpt-oss-20b" in test_results[0]["detail"]
+    assert cloud_ai_router.fast_model == "openai/gpt-oss-20b"
+
+    # 2. generate_chat heals HTTP 404 on retired primary_model and delivers reply on first attempt
+    cloud_ai_router.primary_model = "retired-model-old"
+    cloud_ai_router._live_models_cache = []
+    chat_res = asyncio.run(
+        cloud_ai_router.generate_chat([{"role": "user", "content": "kya haal ha"}], tier="companion")
+    )
+    assert chat_res.ok is True
+    assert "set chal raha hai" in chat_res.content
+    assert chat_res.model_used == "groq/meta-llama/llama-4-scout-17b-16e-instruct" or chat_res.model_used == "groq/openai/gpt-oss-20b"
+
+

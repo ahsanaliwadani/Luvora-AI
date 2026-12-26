@@ -2578,8 +2578,8 @@
         key_count: 0,
         masked_keys: [],
         masked_textarea: "",
-        primary_model: "llama-3.3-70b-versatile",
-        fast_model: "llama-3.1-8b-instant",
+        primary_model: "openai/gpt-oss-120b",
+        fast_model: "openai/gpt-oss-20b",
         active_tier: "tier_1_70b",
         last_model_used: "",
         last_latency_ms: 0,
@@ -2595,12 +2595,14 @@
     const g = groq || {};
     const gMetrics = g.metrics || {};
     const groqOnly = g.mode === "groq_only";
+    const groqPrimaryShort = String(g.primary_model || "openai/gpt-oss-120b").split("/").pop();
+    const groqFastShort = String(g.fast_model || "openai/gpt-oss-20b").split("/").pop();
     const groqTierLabel = g.active_tier === "tier_1_70b"
-      ? "llama-3.3-70b"
-      : (g.active_tier === "tier_2_8b" ? "llama-3.1-8b" : (groqOnly ? "llama-3.3-70b" : "Ollama Local"));
+      ? groqPrimaryShort
+      : (g.active_tier === "tier_2_8b" ? groqFastShort : (groqOnly ? groqPrimaryShort : "Ollama Local"));
     const groqActive = g.mode !== "ollama_only";
     const activeModelDisplay = groqActive
-      ? `groq/${g.last_model_used || g.primary_model || "llama-3.3-70b-versatile"}`
+      ? `groq/${g.last_model_used || g.primary_model || "openai/gpt-oss-120b"}`
       : (h.active_model || d.primary_model || "None");
     const waConnected = Boolean(wa && wa.reachable && String(wa.status || "").toUpperCase() === "WORKING");
     const waStatusLabel = wa ? (wa.status || (wa.reachable ? "ONLINE" : "OFFLINE")) : "Unavailable";
@@ -2691,10 +2693,10 @@
               </select>
             </label>
             <label class="field"><span>Tier 1 Model (Companions)</span>
-              <input id="groq-primary-model" name="primary_model" type="text" value="${escapeHtml(g.primary_model || "llama-3.3-70b-versatile")}" placeholder="llama-3.3-70b-versatile" required />
+              <input id="groq-primary-model" name="primary_model" type="text" value="${escapeHtml(g.primary_model || "openai/gpt-oss-120b")}" placeholder="openai/gpt-oss-120b" required />
             </label>
             <label class="field"><span>Tier 2 Model (Fast / Support)</span>
-              <input id="groq-fast-model" name="fast_model" type="text" value="${escapeHtml(g.fast_model || "llama-3.1-8b-instant")}" placeholder="llama-3.1-8b-instant" required />
+              <input id="groq-fast-model" name="fast_model" type="text" value="${escapeHtml(g.fast_model || "openai/gpt-oss-20b")}" placeholder="openai/gpt-oss-20b" required />
             </label>
           </div>
           <label class="field">
@@ -2984,6 +2986,12 @@
             api_keys_text: document.getElementById("groq-keys-input").value,
           }),
         });
+        if (res.groq) {
+          const pInp = document.getElementById("groq-primary-model");
+          const fInp = document.getElementById("groq-fast-model");
+          if (pInp && res.groq.primary_model) pInp.value = res.groq.primary_model;
+          if (fInp && res.groq.fast_model) fInp.value = res.groq.fast_model;
+        }
         const rows = res.results || [];
         if (!rows.length) {
           out.innerHTML = `<div class="alert warn">No Groq API keys entered or stored yet.</div>`;

@@ -62,8 +62,8 @@ class Settings(BaseSettings):
     # Cloud AI Engine (Groq 5-Key Round-Robin + Dual-Model Waterfall)
     ai_provider_mode: Literal["groq_first", "groq_only", "ollama_only"] = "groq_only"
     groq_api_keys: str = ""  # comma- or newline-separated gsk_... keys
-    groq_primary_model: str = "llama-3.3-70b-versatile"
-    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_primary_model: str = "openai/gpt-oss-120b"
+    groq_fast_model: str = "openai/gpt-oss-20b"
     groq_timeout_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
 
     # Local AI Engine (Ollama) — offline fallback & local-only runtime

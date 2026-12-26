@@ -49,6 +49,7 @@ from app.services.cloud_ai_router import (
     VALID_AI_MODES,
     cloud_ai_router,
     merge_submitted_keys,
+    normalize_groq_model,
 )
 from app.services.bot_registry import (
     ALL_BOT_KEYS,
@@ -778,8 +779,14 @@ async def update_groq_settings(
         raise HTTPException(status_code=400, detail=f"Invalid AI mode. Choose one of: {', '.join(VALID_AI_MODES)}.")
 
     try:
-        primary_model = validate_model_tag(str(body.get("primary_model") or cloud_ai_router.primary_model or DEFAULT_PRIMARY_MODEL))
-        fast_model = validate_model_tag(str(body.get("fast_model") or cloud_ai_router.fast_model or DEFAULT_FAST_MODEL))
+        primary_model = normalize_groq_model(
+            validate_model_tag(str(body.get("primary_model") or cloud_ai_router.primary_model or DEFAULT_PRIMARY_MODEL)),
+            fallback=DEFAULT_PRIMARY_MODEL,
+        )
+        fast_model = normalize_groq_model(
+            validate_model_tag(str(body.get("fast_model") or cloud_ai_router.fast_model or DEFAULT_FAST_MODEL)),
+            fallback=DEFAULT_FAST_MODEL,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -874,6 +881,7 @@ async def test_groq_keys(
         "valid": valid,
         "rate_limited": rate_limited,
         "invalid": invalid,
+        "groq": cloud_ai_router.get_status(),
     }
 
 
