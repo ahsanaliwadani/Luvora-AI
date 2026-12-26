@@ -136,6 +136,9 @@ def sanitize_model_output(text: str) -> str:
                 continue
         elif _LEAKED_LINE_RE.match(line):
             continue
+        stripped_line = _ROBOTIC_PREFIX_RE.sub("", line).strip()
+        if stripped_line:
+            line = stripped_line
         kept_lines.append(line)
     if kept_lines:
         cleaned = " ".join(kept_lines).strip()
@@ -143,6 +146,7 @@ def sanitize_model_output(text: str) -> str:
     candidate = _ROBOTIC_PREFIX_RE.sub("", cleaned).strip()
     if candidate:
         cleaned = candidate
+    cleaned = re.sub(r"(?:^|\s+)as an ai(?: language model)?[,.!\s]+", " ", cleaned, flags=re.IGNORECASE).strip()
     no_leak = _LEAKED_SENTENCE_RE.sub("", cleaned).strip()
     if no_leak:
         cleaned = no_leak

@@ -29,15 +29,17 @@ _SPLIT_RE = re.compile(r"[\s,;]+")
 
 
 def parse_api_keys(raw: str | list[str] | None) -> list[str]:
-    """Parse newline- or comma-separated Groq API keys, trimming quotes and deduplicating."""
+    """Parse newline- or comma-separated Groq API keys, ignoring comments, trimming quotes, and deduplicating."""
     if raw is None:
         return []
+    lines = raw if isinstance(raw, list) else str(raw or "").splitlines()
     tokens: list[str] = []
-    if isinstance(raw, list):
-        for item in raw:
-            tokens.extend(_SPLIT_RE.split(str(item or "")))
-    else:
-        tokens = _SPLIT_RE.split(str(raw or ""))
+    for raw_line in lines:
+        line = str(raw_line or "").strip()
+        if not line or line.startswith("#"):
+            continue
+        line = re.sub(r"\s+#.*$", "", line)
+        tokens.extend(_SPLIT_RE.split(line))
     seen: set[str] = set()
     out: list[str] = []
     for tok in tokens:
@@ -478,7 +480,9 @@ class GroqCloudRouter:
             "primary_model": self.primary_model,
             "fast_model": self.fast_model,
             "timeout_seconds": self.timeout_seconds,
-            "active_tier": self.last_tier or ("tier_1_70b" if self._keys and self.mode != "ollama_only" else "ollama"),
+            "active_tier": self.last_tier or (
+                "ollama" if (self.mode == "ollama_only" or (self.mode == "groq_first" and not self._keys)) else "tier_1_70b"
+            ),
             "last_model_used": self.last_model_used,
             "last_latency_ms": self.last_latency_ms,
             "last_key_index": self.last_key_index,
