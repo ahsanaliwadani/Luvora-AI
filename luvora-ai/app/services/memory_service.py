@@ -257,7 +257,8 @@ def maybe_create_summary(
     )
     if len(msgs) < trigger_count:
         return None
-    older = msgs[:-keep_recent]
+    effective_keep = min(keep_recent, max(2, len(msgs) // 2))
+    older = msgs[:-effective_keep]
     summary_text = build_compact_summary(older)
     if not summary_text:
         return None

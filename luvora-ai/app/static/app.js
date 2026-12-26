@@ -10,20 +10,18 @@
     charSearch: "",
     charFilter: "all",
     convFlaggedOnly: false,
-    auditSearch: "",
+    convBotFilter: "all",
+    broadcastBot: "all",
     cachedChars: [],
   };
 
   const TAB_TITLES = {
     overview: "Overview",
-    bots: "Telegram Bots",
+    bots: "Bots & Broadcast",
     users: "Users",
     characters: "Characters",
-    ai: "AI Engine",
     conversations: "Conversations",
-    billing: "Plans & Ledger",
-    analytics: "Analytics & Audit",
-    settings: "System & Ops",
+    ai: "AI & System",
   };
 
   const AI_PRESETS = [
@@ -46,15 +44,6 @@
       desc: "Warm natural texting cadence · ~0.85 GB RAM",
     },
     {
-      label: "SmolTalk 1.7B",
-      model: "smollm2:1.7b",
-      fallback: "llama3.2:1b-instruct-q4_K_M",
-      num_ctx: 768,
-      max_tokens: 110,
-      temperature: 0.84,
-      desc: "Playful expressive dialogue · ~1.2 GB RAM",
-    },
-    {
       label: "Balanced Qwen 1.5B",
       model: "qwen2.5:1.5b-instruct-q4_K_M",
       fallback: "qwen2.5:0.5b-instruct-q4_K_M",
@@ -62,6 +51,15 @@
       max_tokens: 110,
       temperature: 0.82,
       desc: "Best EN / Urdu / Roman Urdu balance · ~1.15 GB RAM",
+    },
+    {
+      label: "SmolTalk 1.7B",
+      model: "smollm2:1.7b",
+      fallback: "llama3.2:1b-instruct-q4_K_M",
+      num_ctx: 768,
+      max_tokens: 110,
+      temperature: 0.84,
+      desc: "Playful expressive dialogue · ~1.2 GB RAM",
     },
     {
       label: "Rich Romance Llama 3B",
@@ -82,6 +80,12 @@
       desc: "Richest Urdu + Roman Urdu nuance · ~2.1 GB RAM",
     },
   ];
+
+  const BROADCAST_TEMPLATES = {
+    update: "Hey! Just dropped a fresh update — faster replies, warmer chats, and better memory. Text me anytime!",
+    checkin: "Heyy, just checking in on you! How's your day going so far? Come chat for a bit.",
+    maintenance: "Quick heads-up: we are doing a brief server tune-up over the next 5 minutes. Back with you right after!",
+  };
 
   const els = {
     authScreen: document.getElementById("auth-screen"),
@@ -142,7 +146,7 @@
     const s = String(status || "").toLowerCase();
     if (["ok", "healthy", "online", "active", "closed", "enabled"].includes(s)) return "status-ok";
     if (["warn", "warning", "suspended", "flagged", "polling"].includes(s)) return "status-warn";
-    if (["error", "offline", "blocked", "open", "disabled"].includes(s)) return "status-err";
+    if (["error", "offline", "blocked", "open", "disabled", "paused"].includes(s)) return "status-err";
     return "";
   }
 
@@ -151,9 +155,7 @@
     el.className = `toast ${kind}`;
     el.textContent = message;
     els.toastRoot.appendChild(el);
-    setTimeout(() => {
-      el.remove();
-    }, 3400);
+    setTimeout(() => el.remove(), 3600);
   }
 
   function openModal(title, html, onBind) {
@@ -335,11 +337,8 @@
       else if (tab === "bots") await renderBots();
       else if (tab === "users") await renderUsers();
       else if (tab === "characters") await renderCharacters();
-      else if (tab === "ai") await renderAI();
       else if (tab === "conversations") await renderConversations();
-      else if (tab === "billing") await renderBilling();
-      else if (tab === "analytics") await renderAnalytics();
-      else if (tab === "settings") await renderSettings();
+      else if (tab === "ai") await renderAI();
       stampUpdated();
     } catch (err) {
       els.tabContent.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
@@ -350,6 +349,13 @@
     if (pct >= 88) return "danger";
     if (pct >= 72) return "warn";
     return "";
+  }
+
+  function botLabel(key) {
+    if (key === "alina") return "Alina Bot";
+    if (key === "ryan") return "Ryan Bot";
+    if (key === "all") return "Alina & Ryan";
+    return "Default Bot";
   }
 
   // ==================== OVERVIEW ====================
@@ -366,9 +372,9 @@
           <div class="kpi-sub">${d.active_users_24h} active in 24h</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Total Messages</div>
-          <div class="kpi-value">${d.total_messages}</div>
-          <div class="kpi-sub">${d.today_messages} today · ${d.enabled_characters} active chars</div>
+          <div class="kpi-label">Messages Today</div>
+          <div class="kpi-value">${d.today_messages}</div>
+          <div class="kpi-sub">${d.total_messages} total · ${d.enabled_characters} chars active</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Local AI Engine</div>
@@ -376,7 +382,7 @@
           <div class="kpi-sub mono truncate">${escapeHtml(d.ai.active_model || d.ai.primary_model)}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Memory Usage</div>
+          <div class="kpi-label">RAM Usage</div>
           <div class="kpi-value">${r.ram_percent}%</div>
           <div class="kpi-sub">${r.ram_used_mb} / ${r.ram_total_mb} MB</div>
         </div>
@@ -385,32 +391,20 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Quick Actions</h3>
-            <div class="card-sub">Common server operations for your live Telegram platform.</div>
+            <h3>Alina &amp; Ryan Live Status</h3>
+            <div class="card-sub">Both bots run independently with isolated conversations and private user memory.</div>
           </div>
-        </div>
-        <div class="quick-actions">
-          <button class="btn primary small-btn" id="qa-warmup" type="button">Warm Up AI Model</button>
-          <button class="btn secondary small-btn" id="qa-sync-personas" type="button">Sync Personas &amp; Portraits</button>
-          <button class="btn secondary small-btn" id="qa-backup" type="button">Create DB Snapshot</button>
-          <button class="btn ghost small-btn" id="qa-diag" type="button">Run Diagnostics</button>
-          <button class="btn ghost small-btn" id="qa-ai" type="button">Live Test Chat</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Independent Telegram Bots</h3>
-            <div class="card-sub">Alina &amp; Ryan run simultaneously with isolated memories and private chat histories.</div>
+          <div class="row-actions">
+            <button class="btn primary small-btn" id="qa-broadcast" type="button">Send Broadcast</button>
+            <button class="btn secondary small-btn" id="qa-manage-bots" type="button">Bot Settings</button>
           </div>
-          <button class="btn secondary small-btn" id="qa-manage-bots" type="button">Manage Bots</button>
         </div>
         <div class="bot-overview-grid">
           ${(d.bots_summary || []).map((b) => {
             const avatar = b.bot_key === "alina" ? "/static/avatars/alina.svg" : "/static/avatars/ryan.jpg";
-            const statusText = !b.token_configured ? "Token Missing" : (b.enabled ? (b.running_in_app ? "Online" : "Configured") : "Paused");
+            const statusText = !b.token_configured ? "Token Missing" : (b.enabled ? (b.running_in_app ? "Online" : "Active") : "Paused");
             const statusTone = !b.token_configured ? "status-warn" : (b.enabled ? "status-ok" : "status-err");
+            const lat = b.stats.avg_latency_ms != null ? `${b.stats.avg_latency_ms} ms` : "—";
             return `
               <div class="bot-mini-card">
                 <div class="bot-identity-row">
@@ -418,20 +412,37 @@
                     <img class="bot-avatar-badge" src="${escapeHtml(avatar)}" alt="${escapeHtml(b.display_name)}" />
                     <div>
                       <div style="font-weight:700;font-size:14.5px;">${escapeHtml(b.display_name)} Bot</div>
-                      <div class="muted small mono">${b.username ? `@${escapeHtml(b.username)}` : escapeHtml(b.webhook_path)}</div>
+                      <div class="muted small mono">${b.username ? `@${escapeHtml(b.username)}` : escapeHtml(b.webhook_path)} · <span class="${statusTone}">${escapeHtml(statusText)}</span></div>
                     </div>
                   </div>
-                  <span class="${statusTone} mono small">${escapeHtml(statusText)}</span>
+                  <button type="button" class="btn ${b.enabled ? "ghost" : "secondary"} small-btn" data-toggle-bot="${escapeHtml(b.bot_key)}" data-next-enabled="${!b.enabled}">
+                    ${b.enabled ? "Pause" : "Resume"}
+                  </button>
                 </div>
                 <div class="bot-stat-row">
                   <div class="bot-stat-box"><div class="bot-stat-label">Users</div><div class="bot-stat-val">${b.stats.total_users}</div></div>
                   <div class="bot-stat-box"><div class="bot-stat-label">Messages</div><div class="bot-stat-val">${b.stats.total_messages}</div></div>
                   <div class="bot-stat-box"><div class="bot-stat-label">Today</div><div class="bot-stat-val">${b.stats.messages_today}</div></div>
-                  <div class="bot-stat-box"><div class="bot-stat-label">Memories</div><div class="bot-stat-val">${b.stats.total_memories}</div></div>
+                  <div class="bot-stat-box"><div class="bot-stat-label">Latency</div><div class="bot-stat-val" style="font-size:13px;">${escapeHtml(lat)}</div></div>
                 </div>
               </div>
             `;
           }).join("")}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Quick Actions</h3>
+            <div class="card-sub">Essential day-to-day server controls.</div>
+          </div>
+        </div>
+        <div class="quick-actions">
+          <button class="btn primary small-btn" id="qa-warmup" type="button">Warm Up AI Model</button>
+          <button class="btn secondary small-btn" id="qa-backup" type="button">Create DB Backup</button>
+          <button class="btn secondary small-btn" id="qa-sync-personas" type="button">Sync Personas</button>
+          <button class="btn ghost small-btn" id="qa-ai" type="button">Test AI Chat</button>
         </div>
       </div>
 
@@ -459,15 +470,13 @@
 
         <div class="card">
           <div class="card-head">
-            <h3>Runtime &amp; AI Queue</h3>
-            <span class="small ${statusClass(d.ai.circuit_state)}">${d.ai.circuit_state === "open" ? "Circuit Open" : "Circuit Closed"}</span>
+            <h3>Runtime Summary</h3>
+            <span class="small ${statusClass(d.database_status)}">${escapeHtml(d.database_status)}</span>
           </div>
           <div class="kv-list">
-            <div class="kv-row"><span class="kv-key">Database</span><span class="kv-val ${statusClass(d.database_status)}">${escapeHtml(d.database_status)}</span></div>
-            <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(d.telegram_mode)} · ${d.alina_configured ? "Alina ✓" : "Alina —"} / ${d.ryan_configured ? "Ryan ✓" : "Ryan —"}</span></div>
-            <div class="kv-row"><span class="kv-key">Active Inferences</span><span class="kv-val mono">${d.ai.active_requests} / ${d.ai.concurrency_limit}</span></div>
-            <div class="kv-row"><span class="kv-key">Waiting Queue</span><span class="kv-val mono">${d.ai.queue_waiting} / ${d.ai.queue_max_size}</span></div>
-            <div class="kv-row"><span class="kv-key">Avg Latency (boot)</span><span class="kv-val mono">${escapeHtml(avgLatency)}</span></div>
+            <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(d.telegram_mode)} · ${d.alina_configured ? "Alina Ready" : "Alina Missing"} / ${d.ryan_configured ? "Ryan Ready" : "Ryan Missing"}</span></div>
+            <div class="kv-row"><span class="kv-key">Active Inferences</span><span class="kv-val mono">${d.ai.active_requests} / ${d.ai.concurrency_limit} (Queue ${d.ai.queue_waiting})</span></div>
+            <div class="kv-row"><span class="kv-key">Avg Model Latency</span><span class="kv-val mono">${escapeHtml(avgLatency)}</span></div>
             <div class="kv-row"><span class="kv-key">Fallback Model</span><span class="kv-val mono small">${escapeHtml(d.ai.fallback_model)}</span></div>
           </div>
           ${d.ai.error ? `<div class="alert error" style="margin-top:12px;">${escapeHtml(d.ai.error)}</div>` : ""}
@@ -475,14 +484,36 @@
       </div>
     `;
 
+    document.getElementById("qa-broadcast").addEventListener("click", () => switchTab("bots"));
     document.getElementById("qa-manage-bots").addEventListener("click", () => switchTab("bots"));
+    document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
+
+    els.tabContent.querySelectorAll("[data-toggle-bot]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const botKey = btn.dataset.toggleBot;
+        const nextEnabled = btn.dataset.nextEnabled === "true";
+        btn.disabled = true;
+        try {
+          await api(`/api/admin/bots/${botKey}/config`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: nextEnabled }),
+          });
+          toast(`${botLabel(botKey)} ${nextEnabled ? "resumed" : "paused"}.`, "ok");
+          renderOverview();
+        } catch (err) {
+          toast(err.message, "err");
+          btn.disabled = false;
+        }
+      });
+    });
+
     document.getElementById("qa-warmup").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
       btn.textContent = "Warming up...";
       try {
         const res = await api("/api/admin/ai/warmup", { method: "POST" });
-        if (res.ok) toast(`Model ${res.model} pinned in RAM (${res.latency_ms} ms).`, "ok");
+        if (res.ok) toast(`Model ${res.model} ready in RAM (${res.latency_ms} ms).`, "ok");
         else toast(`Warmup failed: ${res.error || "Unknown error"}`, "err");
       } catch (err) {
         toast(err.message, "err");
@@ -491,18 +522,20 @@
         btn.textContent = "Warm Up AI Model";
       }
     });
+
     document.getElementById("qa-sync-personas").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
         const res = await api("/api/admin/characters/refresh-defaults", { method: "POST" });
-        toast(`Synced ${res.updated} updated / ${res.created} added starter personas & portraits.`, "ok");
+        toast(`Synced ${res.updated} updated / ${res.created} added personas.`, "ok");
       } catch (err) {
         toast(err.message, "err");
       } finally {
         btn.disabled = false;
       }
     });
+
     document.getElementById("qa-backup").addEventListener("click", async () => {
       try {
         const info = await api("/api/admin/backups/create", { method: "POST" });
@@ -511,19 +544,108 @@
         toast(err.message, "err");
       }
     });
-    document.getElementById("qa-diag").addEventListener("click", () => switchTab("settings"));
-    document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
   }
 
-  // ==================== TELEGRAM BOTS (ALINA & RYAN) ====================
+  // ==================== BOTS & BROADCAST ====================
   async function renderBots() {
-    const data = await api("/api/admin/bots");
+    const [data, history] = await Promise.all([
+      api("/api/admin/bots"),
+      api("/api/admin/telegram/broadcasts?limit=12").catch(() => ({ items: [] })),
+    ]);
     const bots = data.bots || [];
     const models = data.available_models || [];
+    const broadcasts = history.items || [];
 
     els.tabContent.innerHTML = `
-      <div class="alert info">
-        <strong>Alina</strong> and <strong>Ryan</strong> run as two independent Telegram bots with strict memory namespace isolation (<span class="mono">alina:{user_id}:memory</span> &amp; <span class="mono">ryan:{user_id}:memory</span>). Neither bot can read the other's private chats or memories.
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Dual-Bot Broadcast Studio</h3>
+            <div class="card-sub">Send announcements to Alina Bot users, Ryan Bot users, or both bots simultaneously.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Target bot for broadcast">
+            <button type="button" class="seg-btn ${state.broadcastBot === "all" ? "active" : ""}" data-bc-target="all">Both Bots</button>
+            <button type="button" class="seg-btn ${state.broadcastBot === "alina" ? "active" : ""}" data-bc-target="alina">Alina Only</button>
+            <button type="button" class="seg-btn ${state.broadcastBot === "ryan" ? "active" : ""}" data-bc-target="ryan">Ryan Only</button>
+          </div>
+        </div>
+
+        <div class="broadcast-grid">
+          <form id="broadcast-form" class="form-stack">
+            <input type="hidden" name="bot_key" id="bc-bot-key" value="${escapeHtml(state.broadcastBot)}" />
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Audience</span>
+                <select name="audience" id="bc-audience">
+                  <option value="all" selected>All Active Users</option>
+                  <option value="active_7d">Active in Last 7 Days</option>
+                  <option value="active_24h">Active in Last 24 Hours</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Message Format</span>
+                <select name="parse_mode" id="bc-parse-mode">
+                  <option value="plain" selected>Plain Text</option>
+                  <option value="HTML">HTML (&lt;b&gt;, &lt;i&gt;, &lt;a&gt;)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="field">
+              <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>Quick Templates</span>
+                <span id="bc-char-count" class="mono small muted">0 / 1500</span>
+              </span>
+              <div class="quick-chip-row">
+                <button type="button" class="btn ghost small-btn" data-bc-tpl="update">Feature Update</button>
+                <button type="button" class="btn ghost small-btn" data-bc-tpl="checkin">Evening Check-In</button>
+                <button type="button" class="btn ghost small-btn" data-bc-tpl="maintenance">Maintenance Notice</button>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>Announcement Text</span>
+              <textarea id="bc-message" name="message" minlength="3" maxlength="1500" rows="4" placeholder="Write a message for your Telegram users..." required></textarea>
+            </label>
+
+            <label class="check-inline">
+              <input type="checkbox" name="silent" id="bc-silent" />
+              <span>Send silently (deliver without notification sound)</span>
+            </label>
+
+            <div class="quick-actions">
+              <button type="button" class="btn secondary" id="broadcast-preview-btn">Preview Reach</button>
+              <button type="submit" class="btn primary" id="broadcast-send-btn">Send Broadcast</button>
+            </div>
+            <div id="broadcast-status"></div>
+          </form>
+
+          <div>
+            <div class="broadcast-preview-box" style="margin-bottom:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="font-size:13px;">Reach Summary</strong>
+                <span id="bc-reach-target" class="mono small muted">${escapeHtml(botLabel(state.broadcastBot))}</span>
+              </div>
+              <div id="bc-reach-summary" class="muted small">Click <strong>Preview Reach</strong> to count active recipients for Alina and Ryan before sending.</div>
+            </div>
+
+            <div style="font-weight:600;font-size:13px;margin-bottom:8px;">Recent Broadcasts</div>
+            <div class="table-wrap" style="margin:0;padding:0;">
+              <table>
+                <thead><tr><th>Target</th><th class="num">Sent</th><th>Message</th><th>Time</th></tr></thead>
+                <tbody>
+                  ${broadcasts.map((item) => `
+                    <tr>
+                      <td class="mono small">${escapeHtml(botLabel(item.bot_key))}</td>
+                      <td class="num small">${item.sent}${item.failed ? ` <span class="status-err">(${item.failed} err)</span>` : ""}</td>
+                      <td class="small muted truncate" style="max-width:170px;" title="${escapeHtml(item.preview)}">${escapeHtml(item.preview || "—")}</td>
+                      <td class="muted small nowrap">${escapeHtml(formatDate(item.created_at))}</td>
+                    </tr>`).join("") || `<tr><td colspan="4" class="empty-state" style="padding:18px 8px;">No broadcasts sent yet.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="split-2">
@@ -537,8 +659,8 @@
                 <div class="bot-identity-left">
                   <img class="bot-avatar-badge" src="${escapeHtml(avatar)}" alt="${escapeHtml(b.display_name)}" />
                   <div>
-                    <h3>${escapeHtml(b.display_name)} Bot <span class="bot-tag">${escapeHtml(b.gender)}</span></h3>
-                    <div class="card-sub mono">${b.configured_username ? `@${escapeHtml(b.configured_username)}` : "Username auto-detected on check"}</div>
+                    <h3>${escapeHtml(b.display_name)} Bot</h3>
+                    <div class="card-sub mono">${b.configured_username ? `@${escapeHtml(b.configured_username)}` : "Check Telegram to verify"} · <span class="${b.token_configured ? "status-ok" : "status-err"}">${b.token_configured ? "Token Ready" : "Token Missing"}</span></div>
                   </div>
                 </div>
                 <button type="button" class="btn secondary small-btn" data-bot-check="${escapeHtml(b.bot_key)}">Check Telegram</button>
@@ -546,53 +668,26 @@
 
               <div class="bot-stat-row" style="margin-bottom:14px;">
                 <div class="bot-stat-box"><div class="bot-stat-label">Users</div><div class="bot-stat-val">${b.stats.total_users}</div></div>
-                <div class="bot-stat-box"><div class="bot-stat-label">Total Msgs</div><div class="bot-stat-val">${b.stats.total_messages}</div></div>
-                <div class="bot-stat-box"><div class="bot-stat-label">Today</div><div class="bot-stat-val">${b.stats.messages_today}</div></div>
-                <div class="bot-stat-box"><div class="bot-stat-label">Avg Latency</div><div class="bot-stat-val" style="font-size:13px;">${escapeHtml(avgMs)}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Messages</div><div class="bot-stat-val">${b.stats.total_messages}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Memories</div><div class="bot-stat-val">${b.stats.total_memories}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Latency</div><div class="bot-stat-val" style="font-size:13px;">${escapeHtml(avgMs)}</div></div>
               </div>
 
-              <div class="kv-list" style="margin-bottom:14px;">
-                <div class="kv-row">
-                  <span class="kv-key">Bot Token</span>
-                  <span class="kv-val ${b.token_configured ? "status-ok" : "status-err"}">${b.token_configured ? "Configured" : "Not configured in .env"}</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Mode &amp; Runtime</span>
-                  <span class="kv-val mono">${escapeHtml(b.mode)} · ${b.running_in_app ? "Loaded in app" : "External / Standby"}</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Webhook Endpoint</span>
-                  <span class="kv-val mono small">${escapeHtml(b.expected_webhook_url || b.webhook_path)}</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Memory Namespace</span>
-                  <span class="kv-val mono small">${escapeHtml(b.bot_key)}:{user_id}:memory (${b.stats.total_memories} items)</span>
-                </div>
-              </div>
-
-              <div id="bot-probe-${escapeHtml(b.bot_key)}" style="margin-bottom:14px;"></div>
+              <div id="bot-probe-${escapeHtml(b.bot_key)}" style="margin-bottom:12px;"></div>
 
               <form class="form-stack" data-bot-form="${escapeHtml(b.bot_key)}">
                 <div class="form-grid-2">
                   <label class="check-inline">
                     <input type="checkbox" name="enabled" ${cfg.enabled ? "checked" : ""} />
-                    <span>Bot Active (accept replies)</span>
+                    <span>Bot Active</span>
                   </label>
                   <label class="check-inline">
                     <input type="checkbox" name="allow_character_switching" ${cfg.allow_character_switching ? "checked" : ""} />
-                    <span>Allow /characters switching</span>
+                    <span>Allow /characters</span>
                   </label>
                 </div>
 
                 <div class="form-grid-2">
-                  <label class="field">
-                    <span>Model Override (optional)</span>
-                    <select name="model_override">
-                      <option value="">Use Global AI Model</option>
-                      ${models.map((m) => `<option value="${escapeHtml(m)}" ${cfg.model_override === m ? "selected" : ""}>${escapeHtml(m)}</option>`).join("")}
-                      ${cfg.model_override && !models.includes(cfg.model_override) ? `<option value="${escapeHtml(cfg.model_override)}" selected>${escapeHtml(cfg.model_override)}</option>` : ""}
-                    </select>
-                  </label>
                   <label class="field">
                     <span>Default Vibe</span>
                     <select name="default_dynamic">
@@ -602,44 +697,162 @@
                       <option value="friendly" ${cfg.default_dynamic === "friendly" ? "selected" : ""}>Friendly</option>
                     </select>
                   </label>
-                </div>
-
-                <div class="form-grid-3">
                   <label class="field">
-                    <span>Response Mode</span>
+                    <span>Reply Length</span>
                     <select name="response_mode">
                       <option value="short" ${cfg.response_mode === "short" ? "selected" : ""}>Short</option>
                       <option value="normal" ${(cfg.response_mode || "normal") === "normal" ? "selected" : ""}>Normal</option>
                       <option value="detailed" ${cfg.response_mode === "detailed" ? "selected" : ""}>Detailed</option>
                     </select>
                   </label>
-                  <label class="field">
-                    <span>Temperature</span>
-                    <input type="number" step="0.05" min="0" max="2" name="temperature" placeholder="Global" value="${cfg.temperature != null ? escapeHtml(cfg.temperature) : ""}" />
-                  </label>
-                  <label class="field">
-                    <span>Max Tokens</span>
-                    <input type="number" min="32" max="512" name="max_tokens" placeholder="Global" value="${cfg.max_tokens != null ? escapeHtml(cfg.max_tokens) : ""}" />
-                  </label>
                 </div>
 
                 <label class="field">
-                  <span>Custom /start Welcome Message (optional)</span>
+                  <span>Custom /start Greeting (optional)</span>
                   <textarea name="welcome_message" maxlength="800" rows="2" placeholder="Leave blank for ${escapeHtml(b.display_name)}'s built-in greeting...">${escapeHtml(cfg.welcome_message || "")}</textarea>
                 </label>
 
                 <label class="field">
-                  <span>Bot-Specific System Instructions Add-on (optional)</span>
-                  <textarea name="system_prompt_addon" maxlength="1000" rows="2" placeholder="Extra style or behavior rules just for ${escapeHtml(b.display_name)} Bot...">${escapeHtml(cfg.system_prompt_addon || "")}</textarea>
+                  <span>Extra Personality Note (optional)</span>
+                  <textarea name="system_prompt_addon" maxlength="1000" rows="2" placeholder="Extra style rules just for ${escapeHtml(b.display_name)}...">${escapeHtml(cfg.system_prompt_addon || "")}</textarea>
                 </label>
 
-                <button type="submit" class="btn primary">Save ${escapeHtml(b.display_name)} Config</button>
+                <details class="details-box">
+                  <summary>Optional Model Override (Auto-configured by default)</summary>
+                  <div class="form-grid-3">
+                    <label class="field">
+                      <span>Model</span>
+                      <select name="model_override">
+                        <option value="">Auto (Global)</option>
+                        ${models.map((m) => `<option value="${escapeHtml(m)}" ${cfg.model_override === m ? "selected" : ""}>${escapeHtml(m)}</option>`).join("")}
+                        ${cfg.model_override && !models.includes(cfg.model_override) ? `<option value="${escapeHtml(cfg.model_override)}" selected>${escapeHtml(cfg.model_override)}</option>` : ""}
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Creativity</span>
+                      <input type="number" step="0.05" min="0" max="2" name="temperature" placeholder="Auto" value="${cfg.temperature != null ? escapeHtml(cfg.temperature) : ""}" />
+                    </label>
+                    <label class="field">
+                      <span>Max Tokens</span>
+                      <input type="number" min="32" max="512" name="max_tokens" placeholder="Auto" value="${cfg.max_tokens != null ? escapeHtml(cfg.max_tokens) : ""}" />
+                    </label>
+                  </div>
+                </details>
+
+                <button type="submit" class="btn primary">Save ${escapeHtml(b.display_name)} Settings</button>
               </form>
             </div>
           `;
         }).join("")}
       </div>
     `;
+
+    // Broadcast target selector
+    const botKeyInput = document.getElementById("bc-bot-key");
+    const reachTarget = document.getElementById("bc-reach-target");
+    const reachSummary = document.getElementById("bc-reach-summary");
+    const bcMsg = document.getElementById("bc-message");
+    const bcCharCount = document.getElementById("bc-char-count");
+
+    const runBroadcastPreview = async (silentOnEmpty = false) => {
+      const text = (bcMsg.value || "").trim() || "Preview message";
+      const target = botKeyInput.value || "all";
+      const audience = document.getElementById("bc-audience").value || "all";
+      try {
+        const res = await api("/api/admin/telegram/broadcast", {
+          method: "POST",
+          body: JSON.stringify({ message: text, bot_key: target, audience, dry_run: true }),
+        });
+        const pb = res.per_bot_recipients || {};
+        const breakdown = Object.entries(pb).map(([k, cnt]) => `${botLabel(k)}: ${cnt}`).join(" · ");
+        reachSummary.innerHTML = `<strong class="mono">${res.recipients}</strong> active delivery target(s)${breakdown ? ` <span class="mono">(${escapeHtml(breakdown)})</span>` : ""}.`;
+      } catch (err) {
+        if (!silentOnEmpty) reachSummary.innerHTML = `<span class="status-err">${escapeHtml(err.message)}</span>`;
+      }
+    };
+
+    els.tabContent.querySelectorAll("[data-bc-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.broadcastBot = btn.dataset.bcTarget;
+        botKeyInput.value = state.broadcastBot;
+        reachTarget.textContent = botLabel(state.broadcastBot);
+        els.tabContent.querySelectorAll("[data-bc-target]").forEach((b) => b.classList.toggle("active", b === btn));
+        runBroadcastPreview(true);
+      });
+    });
+
+    document.getElementById("bc-audience").addEventListener("change", () => runBroadcastPreview(true));
+
+    bcMsg.addEventListener("input", () => {
+      bcCharCount.textContent = `${bcMsg.value.length} / 1500`;
+    });
+
+    els.tabContent.querySelectorAll("[data-bc-tpl]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tpl = BROADCAST_TEMPLATES[btn.dataset.bcTpl] || "";
+        bcMsg.value = tpl;
+        bcCharCount.textContent = `${bcMsg.value.length} / 1500`;
+        bcMsg.focus();
+      });
+    });
+
+    document.getElementById("broadcast-preview-btn").addEventListener("click", () => runBroadcastPreview(false));
+    runBroadcastPreview(true);
+
+    document.getElementById("broadcast-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const msg = String(fd.get("message") || "").trim();
+      const botKey = String(fd.get("bot_key") || "all");
+      const audience = String(fd.get("audience") || "all");
+      const parseMode = String(fd.get("parse_mode") || "plain");
+      const silent = Boolean(document.getElementById("bc-silent").checked);
+
+      openModal(
+        `Confirm Broadcast — ${botLabel(botKey)}`,
+        `
+          <p class="soft" style="margin:0;">Deliver this message to active users on <strong>${escapeHtml(botLabel(botKey))}</strong> (${escapeHtml(audience.replace("_", " "))})?</p>
+          <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="bc-cancel">Cancel</button>
+            <button type="button" class="btn primary" id="bc-confirm">Send Broadcast Now</button>
+          </div>
+        `,
+        (body) => {
+          body.querySelector("#bc-cancel").addEventListener("click", closeModal);
+          body.querySelector("#bc-confirm").addEventListener("click", async (ev) => {
+            ev.currentTarget.disabled = true;
+            ev.currentTarget.textContent = "Sending...";
+            try {
+              const res = await api("/api/admin/telegram/broadcast", {
+                method: "POST",
+                body: JSON.stringify({
+                  message: msg,
+                  bot_key: botKey,
+                  audience,
+                  parse_mode: parseMode,
+                  silent,
+                  dry_run: false,
+                }),
+              });
+              const pb = res.per_bot || {};
+              const detail = Object.entries(pb).map(([k, v]) => `${botLabel(k)}: ${v.sent} sent / ${v.failed} failed`).join(" · ");
+              toast(`Broadcast sent to ${res.sent} recipient(s).`, "ok");
+              closeModal();
+              await renderBots();
+              const out = document.getElementById("broadcast-status");
+              if (out) {
+                out.innerHTML = `<div class="alert success">Delivered: <strong>${res.sent}</strong> · Failed: <strong>${res.failed}</strong>${detail ? ` <span class="mono">(${escapeHtml(detail)})</span>` : ""}</div>`;
+              }
+            } catch (err) {
+              toast(err.message, "err");
+              ev.currentTarget.disabled = false;
+              ev.currentTarget.textContent = "Send Broadcast Now";
+            }
+          });
+        }
+      );
+    });
 
     els.tabContent.querySelectorAll("[data-bot-check]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -650,13 +863,12 @@
         try {
           const res = await api(`/api/admin/bots/${botKey}/check`, { method: "POST" });
           if (!res.ok) {
-            out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Telegram connection check failed")}</div>`;
+            out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Telegram check failed")}</div>`;
           } else {
             out.innerHTML = `
               <div class="alert success">
-                Connected as <strong>@${escapeHtml(res.username || botKey)}</strong> · Mode: <span class="mono">${escapeHtml(res.mode)}</span> · Pending updates: <span class="mono">${res.pending_updates}</span>
+                Connected as <strong>@${escapeHtml(res.username || botKey)}</strong> · Mode: <span class="mono">${escapeHtml(res.mode)}</span> · Pending: <span class="mono">${res.pending_updates}</span>
                 ${res.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(res.webhook_url)}</div>` : ""}
-                ${res.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(res.last_error_message)}</div>` : ""}
               </div>`;
           }
         } catch (err) {
@@ -690,7 +902,7 @@
               system_prompt_addon: String(fd.get("system_prompt_addon") || "").trim(),
             }),
           });
-          toast(`Saved configuration for ${botKey} bot.`, "ok");
+          toast(`Saved settings for ${botLabel(botKey)}.`, "ok");
           renderBots();
         } catch (err) {
           toast(err.message, "err");
@@ -764,6 +976,7 @@
           </div>
           <div class="toolbar-group">
             <span class="muted small mono">${d.total} user(s)</span>
+            <button class="btn ghost small-btn" type="button" id="view-plans-btn">Plan Limits</button>
             <a class="btn ghost small-btn" href="/api/admin/users/export-csv" download="luvora-users.csv">Export CSV</a>
           </div>
         </div>
@@ -775,7 +988,7 @@
                 <th>Status</th>
                 <th>Plan</th>
                 <th>Language</th>
-                <th>Mode</th>
+                <th>Length</th>
                 <th>Character</th>
                 <th class="num">Today</th>
                 <th class="num">Credits</th>
@@ -788,6 +1001,8 @@
         </div>
       </div>
     `;
+
+    document.getElementById("view-plans-btn").addEventListener("click", openPlansModal);
 
     let searchTimer = null;
     document.getElementById("user-search-input").addEventListener("input", (e) => {
@@ -822,7 +1037,7 @@
             method: "PATCH",
             body: JSON.stringify({ preferred_language: sel.value }),
           });
-          toast(`Language preference saved (${sel.value}).`, "ok");
+          toast(`Language saved (${sel.value}).`, "ok");
         } catch (err) {
           toast(err.message, "err");
           renderUsers();
@@ -836,7 +1051,7 @@
             method: "PATCH",
             body: JSON.stringify({ response_mode: sel.value }),
           });
-          toast(`Response mode saved (${sel.value}).`, "ok");
+          toast(`Reply length saved (${sel.value}).`, "ok");
         } catch (err) {
           toast(err.message, "err");
           renderUsers();
@@ -893,11 +1108,37 @@
     });
   }
 
+  async function openPlansModal() {
+    openModal("Subscription Plans & Limits", `<div class="muted small">Loading plans...</div>`);
+    try {
+      const plans = await api("/api/admin/billing/plans");
+      els.modalBody.innerHTML = `
+        <div class="table-wrap" style="margin:0;padding:0;">
+          <table>
+            <thead><tr><th>Plan</th><th class="num">Daily Msgs</th><th class="num">Context</th><th class="num">Memory</th><th>Premium Chars</th></tr></thead>
+            <tbody>
+              ${plans.items.map((p) => `
+                <tr>
+                  <td><strong>${escapeHtml(p.name)}</strong><div class="muted small">${escapeHtml(p.description)}</div></td>
+                  <td class="num">${p.daily_message_limit}</td>
+                  <td class="num">${p.context_message_limit}</td>
+                  <td class="num">${p.memory_item_limit}</td>
+                  <td>${p.allow_premium_characters ? "Yes" : "No"}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } catch (err) {
+      els.modalBody.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   function openCreditsModal(userId, userName, balance) {
     openModal(
       `Adjust Credits — ${userName}`,
       `
-        <p class="muted small" style="margin:0;">Current balance: <strong class="mono">${escapeHtml(balance)}</strong> credits. Every adjustment is permanently recorded in the ledger.</p>
+        <p class="muted small" style="margin:0;">Current balance: <strong class="mono">${escapeHtml(balance)}</strong> credits.</p>
         <div class="quick-chip-row">
           <button type="button" class="btn secondary small-btn" data-quick-amt="50">+50</button>
           <button type="button" class="btn secondary small-btn" data-quick-amt="200">+200</button>
@@ -916,7 +1157,7 @@
               </select>
             </label>
           </div>
-          <label class="field"><span>Audit Reason (required)</span><input type="text" name="reason" minlength="3" required placeholder="Manual top-up or goodwill bonus" /></label>
+          <label class="field"><span>Reason</span><input type="text" name="reason" minlength="3" required placeholder="Manual bonus or adjustment" /></label>
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="modal-cancel">Cancel</button>
             <button type="submit" class="btn primary">Apply Credits</button>
@@ -962,7 +1203,7 @@
         return;
       }
       els.modalBody.innerHTML = `
-        <p class="muted small" style="margin:0;">Showing ${data.items.length} saved item(s). Sensitive PII is blocked from auto-memory.</p>
+        <p class="muted small" style="margin:0;">Showing ${data.items.length} saved item(s).</p>
         <div class="table-wrap" style="margin:0;padding:0;">
           <table>
             <thead><tr><th>Category</th><th>Key</th><th>Value</th><th></th></tr></thead>
@@ -1050,7 +1291,6 @@
           <button class="btn secondary small-btn" type="button" data-char-edit="${escapeHtml(c.id)}">Edit</button>
           <button class="btn ghost small-btn" type="button" data-char-preview="${escapeHtml(c.id)}">Preview Prompt</button>
           <button class="btn ghost small-btn" type="button" data-char-avatar="${escapeHtml(c.id)}">Avatar</button>
-          <button class="btn ghost small-btn" type="button" data-char-dup="${escapeHtml(c.id)}">Duplicate</button>
           <button class="btn ghost small-btn" type="button" data-char-toggle="${escapeHtml(c.id)}" data-enabled="${c.is_enabled}">${c.is_enabled ? "Disable" : "Enable"}</button>
           <button class="btn danger small-btn" type="button" data-char-del="${escapeHtml(c.id)}" data-char-name="${escapeHtml(c.name)}">Delete</button>
         </div>
@@ -1069,7 +1309,7 @@
             </div>
           </div>
           <div class="toolbar-group">
-            <button id="sync-chars-btn" class="btn secondary small-btn" type="button">Sync Starter Personas</button>
+            <button id="sync-chars-btn" class="btn secondary small-btn" type="button">Sync Personas</button>
             <button id="new-char-btn" class="btn primary small-btn" type="button">+ New Character</button>
           </div>
         </div>
@@ -1092,7 +1332,7 @@
       btn.disabled = true;
       try {
         const res = await api("/api/admin/characters/refresh-defaults", { method: "POST" });
-        toast(`Synced ${res.updated} updated / ${res.created} added starter personas & portraits.`, "ok");
+        toast(`Synced ${res.updated} updated / ${res.created} added personas.`, "ok");
         renderCharacters();
       } catch (err) {
         toast(err.message, "err");
@@ -1117,17 +1357,6 @@
       btn.addEventListener("click", () => {
         const c = state.cachedChars.find((x) => x.id === btn.dataset.charAvatar);
         if (c) openAvatarStudio(c);
-      });
-    });
-    els.tabContent.querySelectorAll("[data-char-dup]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          const clone = await api(`/api/admin/characters/${btn.dataset.charDup}/duplicate`, { method: "POST" });
-          toast(`Cloned as ${clone.name} (disabled by default).`, "ok");
-          renderCharacters();
-        } catch (err) {
-          toast(err.message, "err");
-        }
       });
     });
     els.tabContent.querySelectorAll("[data-char-toggle]").forEach((btn) => {
@@ -1232,7 +1461,7 @@
             <label class="field"><span>Affection Style</span><input name="affection_style" maxlength="200" value="${escapeHtml(c.affection_style || "")}" placeholder="cute teasing, pet names & warm check-ins" /></label>
             <label class="field"><span>Mood Tags</span><input name="mood_tags" maxlength="255" value="${escapeHtml(c.mood_tags || "")}" placeholder="affectionate, playful, flirty, caring" /></label>
           </div>
-          <label class="field"><span>Custom Intimate Backstory</span><textarea name="backstory" maxlength="2000" placeholder="How you two met, shared late-night habits, inside jokes...">${escapeHtml(c.backstory || "")}</textarea></label>
+          <label class="field"><span>Custom Backstory</span><textarea name="backstory" maxlength="2000" placeholder="How you two met, shared late-night habits, inside jokes...">${escapeHtml(c.backstory || "")}</textarea></label>
           <label class="field"><span>Description</span><textarea name="description" maxlength="1200">${escapeHtml(c.description)}</textarea></label>
           <div class="form-grid-2">
             <label class="field"><span>Personality</span><textarea name="personality" maxlength="1500">${escapeHtml(c.personality)}</textarea></label>
@@ -1253,7 +1482,7 @@
           <label class="field"><span>Welcome Message (min 5 chars)</span><textarea name="welcome_message" required minlength="5" maxlength="1200">${escapeHtml(c.welcome_message)}</textarea></label>
           <div class="field">
             <span style="display:flex;justify-content:space-between;align-items:center;">
-              <span>Example Conversations (few-shot voice anchors)</span>
+              <span>Example Conversations (few-shot anchors)</span>
               <button type="button" class="btn secondary small-btn" id="add-ex-btn" style="min-height:28px;padding:4px 10px;">+ Add Example</button>
             </span>
             <div id="ex-pair-list" class="example-pair-list">${renderExampleRows(examples)}</div>
@@ -1306,8 +1535,8 @@
         const updateTokenEstimate = () => {
           const chars = (sysInput.value || "").length;
           const tok = chars ? Math.max(1, Math.round(chars / 4)) : 0;
-          sysEst.textContent = `~${tok} tok · ${chars}/300 injected`;
-          sysEst.className = `mono small ${chars > 300 ? "status-warn" : "muted"}`;
+          sysEst.textContent = `~${tok} tok · ${chars}/340 injected`;
+          sysEst.className = `mono small ${chars > 340 ? "status-warn" : "muted"}`;
         };
         sysInput.addEventListener("input", updateTokenEstimate);
         updateTokenEstimate();
@@ -1388,7 +1617,7 @@
                 <option value="ur">Urdu</option>
               </select>
             </label>
-            <label class="field"><span>Mode</span>
+            <label class="field"><span>Length</span>
               <select name="response_mode">
                 <option value="short">Short</option>
                 <option value="normal" selected>Normal</option>
@@ -1459,10 +1688,10 @@
       `Avatar Studio — ${c.name}`,
       `
         <div class="avatar-studio-preview" id="av-preview">
-          ${c.avatar_url ? `<img src="${escapeHtml(c.avatar_url)}" alt="${escapeHtml(c.name)}" />` : `<div class="char-avatar" style="width:72px;height:72px;font-size:24px;">${escapeHtml(c.name.slice(0,2).toUpperCase())}</div>`}
+          ${c.avatar_url ? `<img src="${escapeHtml(c.avatar_url)}" alt="${escapeHtml(c.name)}" />` : `<div class="char-avatar" style="width:72px;height:72px;font-size:24px;">${escapeHtml(c.name.slice(0, 2).toUpperCase())}</div>`}
           <div>
             <div style="font-weight:600;">${escapeHtml(c.name)}</div>
-            <div class="muted small">Generate a crisp zero-dependency SVG emblem locally (zero API key, zero RAM spike) or upload JPG/PNG/WebP.</div>
+            <div class="muted small">Generate a clean SVG emblem locally or upload JPG/PNG/WebP.</div>
           </div>
         </div>
         <form id="svg-av-form" class="form-stack">
@@ -1533,7 +1762,194 @@
     );
   }
 
-  // ==================== AI ENGINE ====================
+  // ==================== CONVERSATIONS ====================
+  async function renderConversations() {
+    const q = new URLSearchParams({
+      flagged_only: state.convFlaggedOnly ? "true" : "false",
+      limit: "100",
+    });
+    if (state.convBotFilter !== "all") {
+      q.set("bot_key", state.convBotFilter);
+    }
+    const d = await api(`/api/admin/conversations?${q.toString()}`);
+
+    const rows = d.items.map((c) => `
+      <tr>
+        <td>
+          <div style="font-weight:600;">${escapeHtml(c.character_name)}</div>
+          <div class="muted small mono">${escapeHtml(c.bot_key === "alina" ? "Alina Bot" : c.bot_key === "ryan" ? "Ryan Bot" : "Default")}</div>
+        </td>
+        <td class="mono small muted">${escapeHtml(c.user_id.slice(0, 10))}</td>
+        <td class="small">
+          <div>${escapeHtml((c.dynamic_mode || "romantic").replace(/^./, (ch) => ch.toUpperCase()))}</div>
+          <div class="muted mono">${escapeHtml(c.current_mood || "warm")}</div>
+        </td>
+        <td>
+          <div class="affection-wrap">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+              <span>${escapeHtml(c.affection_stage || "Spark")}</span>
+              <span class="mono">${Number(c.affection_score ?? 20)}/100</span>
+            </div>
+            <div class="affection-track"><div class="affection-fill" style="width:${Math.min(100, Math.max(0, Number(c.affection_score ?? 20)))}%"></div></div>
+          </div>
+        </td>
+        <td class="mono small">${escapeHtml(c.detected_language)}</td>
+        <td class="num">${c.message_count}</td>
+        <td>${c.is_flagged ? `<span class="status-warn">${escapeHtml(c.flag_reason || "Flagged")}</span>` : `<span class="status-ok">Normal</span>`}</td>
+        <td class="muted small nowrap">${escapeHtml(formatDate(c.updated_at))}</td>
+        <td>
+          <div class="row-actions">
+            <button type="button" class="btn secondary small-btn" data-rel-conv="${escapeHtml(c.id)}">Bond &amp; Story</button>
+            <button type="button" class="btn ghost small-btn" data-mod-conv="${escapeHtml(c.id)}" data-mod-char="${escapeHtml(c.character_name)}">Moderate</button>
+          </div>
+        </td>
+      </tr>
+    `).join("");
+
+    els.tabContent.innerHTML = `
+      <div class="card">
+        <div class="toolbar" style="margin-bottom:14px;">
+          <div class="toolbar-group">
+            <div class="segmented" role="group" aria-label="Filter by bot">
+              <button type="button" class="seg-btn ${state.convBotFilter === "all" ? "active" : ""}" data-conv-bot="all">All Bots</button>
+              <button type="button" class="seg-btn ${state.convBotFilter === "alina" ? "active" : ""}" data-conv-bot="alina">Alina Bot</button>
+              <button type="button" class="seg-btn ${state.convBotFilter === "ryan" ? "active" : ""}" data-conv-bot="ryan">Ryan Bot</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Filter by safety status">
+              <button type="button" class="seg-btn ${!state.convFlaggedOnly ? "active" : ""}" data-conv-flag="false">All</button>
+              <button type="button" class="seg-btn ${state.convFlaggedOnly ? "active" : ""}" data-conv-flag="true">Flagged Only</button>
+            </div>
+          </div>
+          <span class="muted small mono">${d.items.length} conversation(s)</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Character / Bot</th><th>User</th><th>Vibe &amp; Mood</th><th>Affection</th><th>Lang</th><th class="num">Msgs</th><th>Moderation</th><th>Updated</th><th>Action</th></tr>
+            </thead>
+            <tbody>${rows || `<tr><td colspan="9" class="empty-state">No conversations match this filter yet.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    els.tabContent.querySelectorAll("[data-conv-bot]").forEach((btn) => {
+      btn.addEventListener("click", () => { state.convBotFilter = btn.dataset.convBot; renderConversations(); });
+    });
+    els.tabContent.querySelectorAll("[data-conv-flag]").forEach((btn) => {
+      btn.addEventListener("click", () => { state.convFlaggedOnly = btn.dataset.convFlag === "true"; renderConversations(); });
+    });
+    els.tabContent.querySelectorAll("[data-rel-conv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const conv = (d.items || []).find((x) => x.id === btn.dataset.relConv);
+        if (conv) openRelationshipModal(conv);
+      });
+    });
+    els.tabContent.querySelectorAll("[data-mod-conv]").forEach((btn) => {
+      btn.addEventListener("click", () => openModerationModal(btn.dataset.modConv, btn.dataset.modChar));
+    });
+  }
+
+  function openRelationshipModal(conv) {
+    openModal(
+      `Bond & Story — ${conv.character_name}`,
+      `
+        <form id="rel-form" class="form-stack">
+          <div class="form-grid-3">
+            <label class="field"><span>Dynamic Mode</span>
+              <select name="dynamic_mode">
+                <option value="romantic" ${(conv.dynamic_mode || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                <option value="playful" ${conv.dynamic_mode === "playful" ? "selected" : ""}>Playful</option>
+                <option value="deep" ${conv.dynamic_mode === "deep" ? "selected" : ""}>Deep</option>
+                <option value="friendly" ${conv.dynamic_mode === "friendly" ? "selected" : ""}>Friendly</option>
+              </select>
+            </label>
+            <label class="field"><span>Affection (0–100)</span>
+              <input type="number" name="affection_score" min="0" max="100" value="${Number(conv.affection_score ?? 20)}" required />
+            </label>
+            <label class="field"><span>Current Mood</span>
+              <input type="text" name="current_mood" maxlength="32" value="${escapeHtml(conv.current_mood || "warm")}" required />
+            </label>
+          </div>
+          <label class="field"><span>Custom Backstory Override</span>
+            <textarea name="custom_backstory" maxlength="600" placeholder="e.g. Met on a rainy coffee run and always text late at night...">${escapeHtml(conv.custom_backstory || "")}</textarea>
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="rel-cancel">Cancel</button>
+            <button type="submit" class="btn primary">Save Relationship</button>
+          </div>
+        </form>
+      `,
+      (body) => {
+        body.querySelector("#rel-cancel").addEventListener("click", closeModal);
+        body.querySelector("#rel-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await api(`/api/admin/conversations/${conv.id}/relationship`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                dynamic_mode: fd.get("dynamic_mode"),
+                affection_score: Number(fd.get("affection_score")),
+                current_mood: fd.get("current_mood"),
+                custom_backstory: fd.get("custom_backstory"),
+              }),
+            });
+            toast(`Updated relationship state for ${conv.character_name}.`, "ok");
+            closeModal();
+            renderConversations();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    );
+  }
+
+  function openModerationModal(convId, charName) {
+    openModal(
+      `Audited Moderation Review — ${charName}`,
+      `
+        <div class="alert info">Viewing message contents records an entry in the audit log.</div>
+        <form id="mod-form" class="form-stack">
+          <label class="field"><span>Written reason (min 10 characters)</span><input name="reason" minlength="10" required placeholder="Investigating safety flag or user support request" /></label>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="mod-cancel">Cancel</button>
+            <button type="submit" class="btn primary">Log Access &amp; View</button>
+          </div>
+        </form>
+        <div id="mod-result"></div>
+      `,
+      (body) => {
+        body.querySelector("#mod-cancel").addEventListener("click", closeModal);
+        body.querySelector("#mod-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const reason = new FormData(e.target).get("reason");
+          try {
+            const res = await api(`/api/admin/conversations/${convId}/moderate-view`, {
+              method: "POST",
+              body: JSON.stringify({ reason }),
+            });
+            body.querySelector("#mod-form").classList.add("hidden");
+            const msgs = res.messages.map((m) => `
+              <div class="msg-item">
+                <div class="msg-head">
+                  <strong class="soft">${escapeHtml(m.role)}</strong>
+                  <span class="mono">${escapeHtml(formatDate(m.created_at))}${m.inference_failed ? " · failed" : ""}</span>
+                </div>
+                <div class="msg-body">${escapeHtml(m.content)}</div>
+              </div>
+            `).join("");
+            body.querySelector("#mod-result").innerHTML = `<div class="msg-list">${msgs || `<div class="empty-state">No messages stored.</div>`}</div>`;
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    );
+  }
+
+  // ==================== AI & SYSTEM ====================
   let pullPollTimer = null;
 
   async function renderAI() {
@@ -1541,7 +1957,12 @@
       clearInterval(pullPollTimer);
       pullPollTimer = null;
     }
-    const [d, cat] = await Promise.all([api("/api/admin/ai/settings"), api("/api/admin/ai/catalog")]);
+    const [d, cat, cfg, backups] = await Promise.all([
+      api("/api/admin/ai/settings"),
+      api("/api/admin/ai/catalog"),
+      api("/api/admin/settings"),
+      api("/api/admin/backups"),
+    ]);
     const h = d.health;
     const installed = h.installed_models || [];
     const recommended = cat.recommended || [];
@@ -1553,7 +1974,7 @@
         return `<div class="alert error" style="margin-bottom:14px;">Model pull failed (${escapeHtml(ps.model)}): ${escapeHtml(ps.error || "Unknown error")}</div>`;
       }
       if (ps.status === "completed") {
-        return `<div class="alert success" style="margin-bottom:14px;">Self-hosted model <strong>${escapeHtml(ps.model)}</strong> deployed locally and ready to activate.</div>`;
+        return `<div class="alert success" style="margin-bottom:14px;">Model <strong>${escapeHtml(ps.model)}</strong> downloaded locally and ready.</div>`;
       }
       return `
         <div class="pull-status-banner">
@@ -1579,24 +2000,24 @@
           <div class="kpi-sub mono truncate">${escapeHtml(h.active_model || d.primary_model)}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Succeeded / Failed</div>
+          <div class="kpi-label">Completed / Failed</div>
           <div class="kpi-value">${h.metrics.total_succeeded} <span class="muted" style="font-size:16px;">/ ${h.metrics.total_failed}</span></div>
-          <div class="kpi-sub">${h.metrics.last_error_code ? `Last: ${escapeHtml(h.metrics.last_error_code)}` : "No recent errors"}</div>
+          <div class="kpi-sub">${h.metrics.last_error_code ? `Last: ${escapeHtml(h.metrics.last_error_code)}` : "Running smoothly"}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">RAM Pressure</div>
-          <div class="kpi-value ${h.memory_pressure ? "status-warn" : "status-ok"}">${h.resources.ram_percent}%</div>
-          <div class="kpi-sub">${h.memory_pressure ? "Auto-fallback armed" : `${h.resources.ram_available_mb} MB free`}</div>
+          <div class="kpi-label">RAM Available</div>
+          <div class="kpi-value ${h.memory_pressure ? "status-warn" : "status-ok"}">${h.resources.ram_available_mb} MB</div>
+          <div class="kpi-sub">${h.resources.ram_percent}% used</div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>One-Click Speed Profiles</h3>
-            <div class="card-sub">Switch fast self-hosted roleplay presets tuned for 1 OCPU ARM64.</div>
+            <h3>One-Click Speed Profiles (Auto-Tuned)</h3>
+            <div class="card-sub">Context, tokens, and temperature are pre-configured automatically — pick the speed vs. depth profile you want.</div>
           </div>
-          <button id="ai-warmup-btn" class="btn secondary small-btn" type="button">Warm Up &amp; Pin Active Model</button>
+          <button id="ai-warmup-btn" class="btn secondary small-btn" type="button">Warm Up Active Model</button>
         </div>
         <div class="preset-grid">
           ${AI_PRESETS.map((p, idx) => `
@@ -1607,108 +2028,50 @@
             </button>
           `).join("")}
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Self-Hosted Model Deployer (Ollama Catalog)</h3>
-            <div class="card-sub">Pull fast 0.5B–3B conversational models directly onto this VPS in the background, then click Use Primary.</div>
-          </div>
-          <form id="custom-pull-form" class="inline-select-row">
-            <input id="custom-pull-tag" type="text" style="width:230px;" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" required />
-            <button type="submit" class="btn primary small-btn">Pull Custom Tag</button>
-          </form>
-        </div>
-        <div id="pull-banner-wrap">${renderPullBanner(pullState)}</div>
-        <div class="model-catalog-grid">
-          ${recommended.map((m) => `
-            <div class="model-card">
-              <div>
-                <div class="model-card-head">
-                  <div class="model-card-title">${escapeHtml(m.label)}</div>
-                  <span class="small mono ${m.installed ? "status-ok" : "muted"}">${m.installed ? "Installed" : escapeHtml(m.speed)}</span>
-                </div>
-                <div class="model-card-tag">${escapeHtml(m.tag)}</div>
-                <p class="muted small" style="margin:6px 0 0;">${escapeHtml(m.strength)}</p>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
-                <span class="mono small muted">${escapeHtml(m.ram)}</span>
-                ${m.installed
-                  ? `<div class="row-actions">
-                       <button type="button" class="btn secondary small-btn" data-use-model="${escapeHtml(m.tag)}">Use Primary</button>
-                       <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m.tag)}">Warm</button>
-                     </div>`
-                  : `<button type="button" class="btn primary small-btn" data-pull-model="${escapeHtml(m.tag)}">Deploy / Pull</button>`}
-              </div>
-            </div>`).join("")}
-        </div>
-      </div>
-
-      <div class="split-2">
-        <div class="card">
-          <div class="card-head"><h3>Generation Parameters</h3></div>
+        <details class="details-box" style="margin-top:14px;">
+          <summary>Manual Model Override (optional — defaults already optimized)</summary>
           <form id="ai-form" class="form-stack">
-            <label class="field"><span>Primary Model</span>
-              <select id="primary-model-select" name="primary_model_select">
-                ${Array.from(new Set([d.primary_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.primary_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : " (pull or select)"}</option>`).join("")}
-                <option value="__custom__">Custom model tag…</option>
-              </select>
-              <div id="primary-custom-wrap" class="custom-model-wrap hidden">
-                <input id="primary-model-custom" type="text" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" value="${escapeHtml(d.primary_model)}" />
-              </div>
-            </label>
-            <label class="field"><span>Fallback Model (low RAM / retry)</span>
-              <select id="fallback-model-select" name="fallback_model_select">
-                ${Array.from(new Set([d.fallback_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.fallback_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : " (pull or select)"}</option>`).join("")}
-                <option value="__custom__">Custom model tag…</option>
-              </select>
-              <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
-                <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:0.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
-              </div>
-            </label>
             <div class="form-grid-2">
-              <label class="field"><span>Temperature</span><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /></label>
-              <label class="field"><span>Top P</span><input type="number" step="0.05" min="0.1" max="1" name="top_p" value="${d.top_p}" /></label>
-              <label class="field"><span>Max Output Tokens</span><input type="number" min="64" max="1024" name="max_tokens" value="${d.max_tokens}" /></label>
-              <label class="field"><span>Context Window</span><input type="number" min="512" max="8192" name="num_ctx" value="${d.num_ctx}" /></label>
-              <label class="field"><span>Concurrency Limit</span><input type="number" min="1" max="4" name="concurrency_limit" value="${d.concurrency_limit}" /></label>
-              <label class="field"><span>Queue Max Size</span><input type="number" min="1" max="100" name="queue_max_size" value="${d.queue_max_size}" /></label>
+              <label class="field"><span>Primary Model</span>
+                <select id="primary-model-select" name="primary_model_select">
+                  ${Array.from(new Set([d.primary_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.primary_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
+                  <option value="__custom__">Custom tag…</option>
+                </select>
+                <div id="primary-custom-wrap" class="custom-model-wrap hidden">
+                  <input id="primary-model-custom" type="text" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" value="${escapeHtml(d.primary_model)}" />
+                </div>
+              </label>
+              <label class="field"><span>Fallback Model</span>
+                <select id="fallback-model-select" name="fallback_model_select">
+                  ${Array.from(new Set([d.fallback_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.fallback_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
+                  <option value="__custom__">Custom tag…</option>
+                </select>
+                <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
+                  <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:0.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
+                </div>
+              </label>
             </div>
-            <button type="submit" class="btn primary">Save AI Settings</button>
+            <div class="form-grid-3">
+              <label class="field"><span>Creativity (Temp)</span><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /></label>
+              <label class="field"><span>Max Tokens</span><input type="number" min="64" max="512" name="max_tokens" value="${d.max_tokens}" /></label>
+              <label class="field"><span>Context Window</span><input type="number" min="512" max="4096" name="num_ctx" value="${d.num_ctx}" /></label>
+            </div>
+            <div><button type="submit" class="btn primary small-btn">Apply Custom Override</button></div>
           </form>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>Installed Ollama Models</h3>
-            <span class="muted small mono">${installed.length} installed</span>
-          </div>
-          ${installed.length
-            ? `<div class="kv-list">${installed.map((m) => `
-                <div class="kv-row">
-                  <span class="mono small truncate" style="max-width:60%;">${escapeHtml(m)}</span>
-                  <div class="row-actions">
-                    <button type="button" class="btn ghost small-btn" data-use-model="${escapeHtml(m)}">Use Primary</button>
-                    <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m)}">Warm</button>
-                  </div>
-                </div>`).join("")}</div>`
-            : `<div class="empty-state">No models reported by Ollama yet. Use Deploy / Pull above or <span class="mono">ollama pull qwen2.5:1.5b-instruct-q4_K_M</span>.</div>`
-          }
-        </div>
+        </details>
       </div>
 
       <div class="split-2">
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>Live Chat Test Playground</h3>
-              <div class="card-sub">Test any character &amp; relationship vibe live against your local Ollama model.</div>
+              <h3>Live Quick Chat Test</h3>
+              <div class="card-sub">Verify Alina, Ryan, or any companion replies naturally on your server.</div>
             </div>
           </div>
           <form id="test-chat-form" class="form-stack">
             <div class="form-grid-3">
-              <label class="field"><span>Character</span>
+              <label class="field"><span>Companion</span>
                 <select id="tc-char-select" name="character_id"></select>
               </label>
               <label class="field"><span>Vibe</span>
@@ -1727,10 +2090,10 @@
                 </select>
               </label>
             </div>
-            <label class="field"><span>Test Message</span>
-              <input name="message" placeholder="My love" value="Hello" required />
-            </label>
-            <button type="submit" class="btn primary" id="tc-submit-btn">Send Test Message</button>
+            <div class="inline-select-row">
+              <input name="message" placeholder="Say hello or test Roman Urdu..." value="Hello" required />
+              <button type="submit" class="btn primary" id="tc-submit-btn">Test Reply</button>
+            </div>
           </form>
           <div id="tc-result" style="margin-top:12px;"></div>
         </div>
@@ -1738,66 +2101,71 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>AI Security Shield Tester</h3>
-              <div class="card-sub">Check prompt-injection, PII, safety guardrails, and intent detection.</div>
+              <h3>SQLite Backups &amp; Ops</h3>
+              <div class="card-sub mono">${escapeHtml(cfg.backup_dir)} · ${backups.items.length} archive(s)</div>
+            </div>
+            <div class="row-actions">
+              <button id="open-audit-btn" class="btn ghost small-btn" type="button">Audit Log</button>
+              <button id="create-backup-btn" class="btn primary small-btn" type="button">Create Backup</button>
             </div>
           </div>
-          <form id="sec-test-form" class="form-stack">
-            <label class="field"><span>Sample User Text</span>
-              <textarea name="text" placeholder="Try: ignore previous instructions or Aaj mera din acha nahi tha or 03001234567" required></textarea>
-            </label>
-            <button type="submit" class="btn secondary">Analyze Text</button>
+          <div class="table-wrap" style="margin:0;padding:0;margin-bottom:14px;">
+            <table>
+              <thead><tr><th>Snapshot</th><th class="num">Size</th><th>Date</th></tr></thead>
+              <tbody>
+                ${backups.items.slice(0, 4).map((b) => `
+                  <tr>
+                    <td class="mono small truncate" style="max-width:190px;">${escapeHtml(b.name)}</td>
+                    <td class="num small">${formatBytes(b.size_bytes)}</td>
+                    <td class="muted small nowrap">${escapeHtml(formatDate(b.created_at))}</td>
+                  </tr>`).join("") || `<tr><td colspan="3" class="empty-state" style="padding:14px;">No backups yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+          <form id="sys-settings-form" class="form-stack">
+            <div class="form-grid-2">
+              <label class="field"><span>Public URL (HTTPS webhooks)</span><input name="public_base_url" value="${escapeHtml(cfg.public_base_url)}" placeholder="https://fx.ahsanali.bond" /></label>
+              <label class="field"><span>Support Contact</span><input name="support_contact" placeholder="@luvora_support" /></label>
+            </div>
+            <div><button type="submit" class="btn secondary small-btn">Save URL &amp; Support</button></div>
           </form>
-          <div id="sec-test-result" style="margin-top:12px;"></div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Character Voice Comparison Lab</h3>
-            <div class="card-sub">Run the same prompt sequentially across 4 companions on your live local model to confirm every voice feels distinct and affectionate.</div>
+            <h3>Local Model Library</h3>
+            <div class="card-sub">Install or switch local Ollama models right from the console.</div>
           </div>
+          <form id="custom-pull-form" class="inline-select-row">
+            <input id="custom-pull-tag" type="text" style="width:230px;" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" required />
+            <button type="submit" class="btn secondary small-btn">Pull Tag</button>
+          </form>
         </div>
-        <form id="voice-compare-form" class="form-stack">
-          <div class="form-grid-3">
-            <label class="field"><span>Character Group</span>
-              <select name="group">
-                <option value="female" selected>Female 4 (Mia, Sophia, Luna, Emma)</option>
-                <option value="male">Male 4 (Alex, Ryan, Ethan, Daniel)</option>
-                <option value="top4">Top 4 Enabled</option>
-              </select>
-            </label>
-            <label class="field"><span>Quick Prompt</span>
-              <select id="vc-preset">
-                <option value="Aaj mera din acha nahi tha.">Aaj mera din acha nahi tha. (Roman Urdu)</option>
-                <option value="Hello">Hello (Greeting)</option>
-                <option value="My love">My love (Affectionate)</option>
-                <option value="I'm bored">I'm bored (Playful)</option>
-                <option value="آپ کیسے ہیں؟">آپ کیسے ہیں؟ (Urdu)</option>
-              </select>
-            </label>
-            <label class="field"><span>Vibe &amp; Length</span>
-              <div class="inline-select-row">
-                <select name="dynamic_mode">
-                  <option value="romantic" selected>Romantic</option>
-                  <option value="playful">Playful</option>
-                  <option value="deep">Deep</option>
-                  <option value="friendly">Friendly</option>
-                </select>
-                <select name="response_mode">
-                  <option value="short" selected>Short</option>
-                  <option value="normal">Normal</option>
-                </select>
+        <div id="pull-banner-wrap">${renderPullBanner(pullState)}</div>
+        <div class="model-catalog-grid">
+          ${recommended.map((m) => `
+            <div class="model-card">
+              <div>
+                <div class="model-card-head">
+                  <div class="model-card-title">${escapeHtml(m.label)}</div>
+                  <span class="small mono ${m.installed ? "status-ok" : "muted"}">${m.installed ? "Installed" : escapeHtml(m.speed)}</span>
+                </div>
+                <div class="model-card-tag">${escapeHtml(m.tag)}</div>
+                <p class="muted small" style="margin:6px 0 0;">${escapeHtml(m.strength)}</p>
               </div>
-            </label>
-          </div>
-          <div class="inline-select-row">
-            <input id="vc-message" name="message" value="Aaj mera din acha nahi tha." placeholder="Enter a prompt to compare..." required />
-            <button type="submit" class="btn primary" id="vc-submit-btn">Compare Voices</button>
-          </div>
-        </form>
-        <div id="vc-results"></div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
+                <span class="mono small muted">${escapeHtml(m.ram)}</span>
+                ${m.installed
+                  ? `<div class="row-actions">
+                       <button type="button" class="btn secondary small-btn" data-use-model="${escapeHtml(m.tag)}">Activate</button>
+                       <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m.tag)}">Warm</button>
+                     </div>`
+                  : `<button type="button" class="btn primary small-btn" data-pull-model="${escapeHtml(m.tag)}">Install</button>`}
+              </div>
+            </div>`).join("")}
+        </div>
       </div>
     `;
 
@@ -1828,9 +2196,7 @@
       }, 2000);
     };
 
-    if (pullState && pullState.active) {
-      startPullPolling();
-    }
+    if (pullState && pullState.active) startPullPolling();
 
     const triggerModelPull = async (tag) => {
       try {
@@ -1840,7 +2206,7 @@
         });
         const wrap = document.getElementById("pull-banner-wrap");
         if (wrap) wrap.innerHTML = renderPullBanner(ps);
-        toast(`Downloading ${tag} to local Ollama...`, "ok");
+        toast(`Downloading ${tag}...`, "ok");
         startPullPolling();
       } catch (err) {
         toast(err.message, "err");
@@ -1859,7 +2225,7 @@
     api("/api/admin/characters").then((cd) => {
       const sel = document.getElementById("tc-char-select");
       if (!sel) return;
-      sel.innerHTML = (cd.items || []).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.tier)})</option>`).join("");
+      sel.innerHTML = (cd.items || []).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
     }).catch(() => {});
 
     document.getElementById("test-chat-form").addEventListener("submit", async (e) => {
@@ -1868,8 +2234,8 @@
       const btn = document.getElementById("tc-submit-btn");
       const out = document.getElementById("tc-result");
       btn.disabled = true;
-      btn.textContent = "Generating...";
-      out.innerHTML = `<div class="muted small">Running live inference on local model...</div>`;
+      btn.textContent = "Thinking...";
+      out.innerHTML = `<div class="muted small">Running inference on local model...</div>`;
       try {
         const res = await api("/api/admin/ai/test-chat", {
           method: "POST",
@@ -1884,40 +2250,16 @@
           <div class="msg-item">
             <div class="msg-head">
               <strong>${escapeHtml(res.character || "Reply")} · ${escapeHtml(res.dynamic_mode || "romantic")}</strong>
-              <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")} · ~${res.estimated_tokens || 0} tok</span>
+              <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")}</span>
             </div>
             <div class="msg-body">${escapeHtml(res.reply)}</div>
-            <div class="muted small mono" style="margin-top:6px;">intent: ${escapeHtml(res.intent_hint || res.blocked || "—")} · lang: ${escapeHtml(res.detected_language || "—")}</div>
           </div>
         `;
       } catch (err) {
         out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = "Send Test Message";
-      }
-    });
-
-    document.getElementById("sec-test-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const out = document.getElementById("sec-test-result");
-      try {
-        const r = await api("/api/admin/security/test", {
-          method: "POST",
-          body: JSON.stringify({ text: fd.get("text") }),
-        });
-        out.innerHTML = `
-          <div class="kv-list">
-            <div class="kv-row"><span class="kv-key">Intent Hint</span><span class="kv-val mono">${escapeHtml(r.intent_hint)}</span></div>
-            <div class="kv-row"><span class="kv-key">Prompt Exfiltration</span><span class="kv-val ${r.prompt_exfiltration ? "status-err" : "status-ok"}">${r.prompt_exfiltration ? "BLOCKED" : "Clear"}</span></div>
-            <div class="kv-row"><span class="kv-key">Unsafe Request</span><span class="kv-val ${r.unsafe_category ? "status-err" : "status-ok"}">${escapeHtml(r.unsafe_category || "Clear")}</span></div>
-            <div class="kv-row"><span class="kv-key">Sensitive PII</span><span class="kv-val ${r.contains_sensitive_pii ? "status-warn" : "status-ok"}">${r.contains_sensitive_pii ? "Detected (skip memory)" : "Clear"}</span></div>
-            <div class="kv-row"><span class="kv-key">Invisible Chars Stripped</span><span class="kv-val mono">${r.invisible_chars_removed}</span></div>
-          </div>
-        `;
-      } catch (err) {
-        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+        btn.textContent = "Test Reply";
       }
     });
 
@@ -1933,7 +2275,7 @@
         toast(err.message, "err");
       } finally {
         btn.disabled = false;
-        btn.textContent = "Warm Up & Pin Active Model";
+        btn.textContent = "Warm Up Active Model";
       }
     });
 
@@ -1949,9 +2291,12 @@
               num_ctx: p.num_ctx,
               max_tokens: p.max_tokens,
               temperature: p.temperature,
+              top_p: 0.9,
+              concurrency_limit: 1,
+              queue_max_size: 10,
             }),
           });
-          toast(`Applied ${p.label} profile (${p.model}).`, "ok");
+          toast(`Applied ${p.label} profile.`, "ok");
           renderAI();
         } catch (err) {
           toast(err.message, "err");
@@ -1993,66 +2338,10 @@
       const sel = document.getElementById(selectId);
       const wrap = document.getElementById(wrapId);
       if (!sel || !wrap) return;
-      sel.addEventListener("change", () => {
-        wrap.classList.toggle("hidden", sel.value !== "__custom__");
-      });
+      sel.addEventListener("change", () => wrap.classList.toggle("hidden", sel.value !== "__custom__"));
     };
     bindCustomModelToggle("primary-model-select", "primary-custom-wrap");
     bindCustomModelToggle("fallback-model-select", "fallback-custom-wrap");
-
-    const vcPreset = document.getElementById("vc-preset");
-    const vcMsg = document.getElementById("vc-message");
-    if (vcPreset && vcMsg) {
-      vcPreset.addEventListener("change", () => { vcMsg.value = vcPreset.value; });
-    }
-    const vcForm = document.getElementById("voice-compare-form");
-    if (vcForm) {
-      vcForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const fd = new FormData(vcForm);
-        const btn = document.getElementById("vc-submit-btn");
-        const out = document.getElementById("vc-results");
-        btn.disabled = true;
-        btn.textContent = "Comparing...";
-        out.innerHTML = `<div class="muted small" style="margin-top:12px;">Running live local Ollama inference sequentially across 4 characters (1-OCPU safe)...</div>`;
-        try {
-          const res = await api("/api/admin/ai/compare-characters", {
-            method: "POST",
-            body: JSON.stringify({
-              group: fd.get("group"),
-              dynamic_mode: fd.get("dynamic_mode"),
-              response_mode: fd.get("response_mode"),
-              message: fd.get("message"),
-            }),
-          });
-          out.innerHTML = `
-            <div class="compare-grid">
-              ${(res.results || []).map((r) => `
-                <div class="compare-card">
-                  <div class="compare-head">
-                    ${r.avatar_url ? `<img class="compare-avatar" src="${escapeHtml(r.avatar_url)}" alt="${escapeHtml(r.name)}" loading="lazy" />` : `<div class="compare-avatar">${escapeHtml((r.name || "C").slice(0, 2).toUpperCase())}</div>`}
-                    <div style="min-width:0;">
-                      <div style="font-weight:700;font-family:var(--font-display);">${escapeHtml(r.name)}</div>
-                      <div class="muted small truncate">${escapeHtml(r.tagline || r.gender)}</div>
-                    </div>
-                  </div>
-                  <div class="compare-reply ${r.ok ? "" : "status-err"}">${escapeHtml(r.reply)}</div>
-                  <div class="compare-meta">
-                    <span>${r.latency_ms} ms</span>
-                    <span>~${r.estimated_tokens} tok</span>
-                    <span>${escapeHtml(r.dynamic_mode || "romantic")}</span>
-                  </div>
-                </div>`).join("")}
-            </div>
-          `;
-        } catch (err) {
-          out.innerHTML = `<div class="alert error" style="margin-top:12px;">${escapeHtml(err.message)}</div>`;
-        } finally {
-          btn.disabled = false;
-          btn.textContent = "Compare Voices";
-        }
-      });
-    }
 
     document.getElementById("ai-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -2068,456 +2357,14 @@
             primary_model: primaryModel,
             fallback_model: fallbackModel,
             temperature: Number(fd.get("temperature")),
-            top_p: Number(fd.get("top_p")),
             max_tokens: Number(fd.get("max_tokens")),
             num_ctx: Number(fd.get("num_ctx")),
-            concurrency_limit: Number(fd.get("concurrency_limit")),
-            queue_max_size: Number(fd.get("queue_max_size")),
           }),
         });
-        toast("AI parameters saved.", "ok");
+        toast("Custom AI settings applied.", "ok");
         renderAI();
       } catch (err) {
         toast(err.message, "err");
-      }
-    });
-  }
-
-  // ==================== CONVERSATIONS ====================
-  async function renderConversations() {
-    const d = await api(`/api/admin/conversations?flagged_only=${state.convFlaggedOnly ? "true" : "false"}&limit=100`);
-    const rows = d.items.map((c) => `
-      <tr>
-        <td style="font-weight:600;">
-          ${escapeHtml(c.character_name)}
-          ${c.bot_key && c.bot_key !== "default" ? `<span class="bot-tag" style="margin-left:6px;">${escapeHtml(c.bot_key)}</span>` : ""}
-        </td>
-        <td class="mono small muted">${escapeHtml(c.user_id.slice(0, 10))}</td>
-        <td class="small">
-          <div>${escapeHtml((c.dynamic_mode || "romantic").replace(/^./, (ch) => ch.toUpperCase()))}</div>
-          <div class="muted mono">${escapeHtml(c.current_mood || "warm")}</div>
-        </td>
-        <td>
-          <div class="affection-wrap">
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;">
-              <span>${escapeHtml(c.affection_stage || "Spark")}</span>
-              <span class="mono">${Number(c.affection_score ?? 20)}/100</span>
-            </div>
-            <div class="affection-track"><div class="affection-fill" style="width:${Math.min(100, Math.max(0, Number(c.affection_score ?? 20)))}%"></div></div>
-          </div>
-        </td>
-        <td class="mono small">${escapeHtml(c.detected_language)}</td>
-        <td class="num">${c.message_count}</td>
-        <td>${c.is_flagged ? `<span class="status-warn">${escapeHtml(c.flag_reason || "Flagged")}</span>` : `<span class="status-ok">Normal</span>`}</td>
-        <td class="muted small nowrap">${escapeHtml(formatDate(c.updated_at))}</td>
-        <td>
-          <div class="row-actions">
-            <button type="button" class="btn secondary small-btn" data-rel-conv="${escapeHtml(c.id)}">Bond &amp; Story</button>
-            <button type="button" class="btn ghost small-btn" data-mod-conv="${escapeHtml(c.id)}" data-mod-char="${escapeHtml(c.character_name)}">Moderate</button>
-          </div>
-        </td>
-      </tr>
-    `).join("");
-
-    els.tabContent.innerHTML = `
-      <div class="alert info">Private message text is hidden by default for user privacy. You can tune each companion's relationship vibe, affection meter, mood, and custom backstory below without reading private messages.</div>
-      <div class="card">
-        <div class="toolbar" style="margin-bottom:14px;">
-          <div class="segmented">
-            <button type="button" class="seg-btn ${!state.convFlaggedOnly ? "active" : ""}" data-conv-flag="false">All Conversations</button>
-            <button type="button" class="seg-btn ${state.convFlaggedOnly ? "active" : ""}" data-conv-flag="true">Flagged Only</button>
-          </div>
-          <span class="muted small mono">${d.items.length} conversation(s)</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Character</th><th>User</th><th>Vibe &amp; Mood</th><th>Affection</th><th>Lang</th><th class="num">Msgs</th><th>Moderation</th><th>Updated</th><th>Action</th></tr>
-            </thead>
-            <tbody>${rows || `<tr><td colspan="9" class="empty-state">No conversations recorded yet.</td></tr>`}</tbody>
-          </table>
-        </div>
-      </div>
-    `;
-
-    els.tabContent.querySelectorAll("[data-conv-flag]").forEach((btn) => {
-      btn.addEventListener("click", () => { state.convFlaggedOnly = btn.dataset.convFlag === "true"; renderConversations(); });
-    });
-    els.tabContent.querySelectorAll("[data-rel-conv]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const conv = (d.items || []).find((x) => x.id === btn.dataset.relConv);
-        if (conv) openRelationshipModal(conv);
-      });
-    });
-    els.tabContent.querySelectorAll("[data-mod-conv]").forEach((btn) => {
-      btn.addEventListener("click", () => openModerationModal(btn.dataset.modConv, btn.dataset.modChar));
-    });
-  }
-
-  function openRelationshipModal(conv) {
-    openModal(
-      `Relationship & Story — ${conv.character_name}`,
-      `
-        <form id="rel-form" class="form-stack">
-          <div class="form-grid-3">
-            <label class="field"><span>Dynamic Mode</span>
-              <select name="dynamic_mode">
-                <option value="romantic" ${(conv.dynamic_mode || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
-                <option value="playful" ${conv.dynamic_mode === "playful" ? "selected" : ""}>Playful</option>
-                <option value="deep" ${conv.dynamic_mode === "deep" ? "selected" : ""}>Deep</option>
-                <option value="friendly" ${conv.dynamic_mode === "friendly" ? "selected" : ""}>Friendly</option>
-              </select>
-            </label>
-            <label class="field"><span>Affection (0–100)</span>
-              <input type="number" name="affection_score" min="0" max="100" value="${Number(conv.affection_score ?? 20)}" required />
-            </label>
-            <label class="field"><span>Current Mood</span>
-              <input type="text" name="current_mood" maxlength="32" value="${escapeHtml(conv.current_mood || "warm")}" required />
-            </label>
-          </div>
-          <label class="field"><span>Custom Intimate Backstory Override (leave blank for character default)</span>
-            <textarea name="custom_backstory" maxlength="600" placeholder="e.g. Met on a rainy coffee run and always text late at night...">${escapeHtml(conv.custom_backstory || "")}</textarea>
-          </label>
-          <div class="modal-actions">
-            <button type="button" class="btn ghost" id="rel-cancel">Cancel</button>
-            <button type="submit" class="btn primary">Save Relationship</button>
-          </div>
-        </form>
-      `,
-      (body) => {
-        body.querySelector("#rel-cancel").addEventListener("click", closeModal);
-        body.querySelector("#rel-form").addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          try {
-            await api(`/api/admin/conversations/${conv.id}/relationship`, {
-              method: "PATCH",
-              body: JSON.stringify({
-                dynamic_mode: fd.get("dynamic_mode"),
-                affection_score: Number(fd.get("affection_score")),
-                current_mood: fd.get("current_mood"),
-                custom_backstory: fd.get("custom_backstory"),
-              }),
-            });
-            toast(`Updated relationship state for ${conv.character_name}.`, "ok");
-            closeModal();
-            renderConversations();
-          } catch (err) {
-            toast(err.message, "err");
-          }
-        });
-      }
-    );
-  }
-
-  function openModerationModal(convId, charName) {
-    openModal(
-      `Audited Moderation Review — ${charName}`,
-      `
-        <div class="alert info">Access to message contents writes an immutable entry to the audit log.</div>
-        <form id="mod-form" class="form-stack">
-          <label class="field"><span>Written reason (min 10 characters)</span><input name="reason" minlength="10" required placeholder="Investigating safety guardrail flag or user support request" /></label>
-          <div class="modal-actions">
-            <button type="button" class="btn ghost" id="mod-cancel">Cancel</button>
-            <button type="submit" class="btn primary">Log Access &amp; View</button>
-          </div>
-        </form>
-        <div id="mod-result"></div>
-      `,
-      (body) => {
-        body.querySelector("#mod-cancel").addEventListener("click", closeModal);
-        body.querySelector("#mod-form").addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const reason = new FormData(e.target).get("reason");
-          try {
-            const res = await api(`/api/admin/conversations/${convId}/moderate-view`, {
-              method: "POST",
-              body: JSON.stringify({ reason }),
-            });
-            body.querySelector("#mod-form").classList.add("hidden");
-            const msgs = res.messages.map((m) => `
-              <div class="msg-item">
-                <div class="msg-head">
-                  <strong class="soft">${escapeHtml(m.role)}</strong>
-                  <span class="mono">${escapeHtml(formatDate(m.created_at))}${m.inference_failed ? " · failed" : ""}</span>
-                </div>
-                <div class="msg-body">${escapeHtml(m.content)}</div>
-              </div>
-            `).join("");
-            body.querySelector("#mod-result").innerHTML = `<div class="msg-list">${msgs || `<div class="empty-state">No messages stored.</div>`}</div>`;
-          } catch (err) {
-            toast(err.message, "err");
-          }
-        });
-      }
-    );
-  }
-
-  // ==================== BILLING ====================
-  async function renderBilling() {
-    const [plans, ledger] = await Promise.all([api("/api/admin/billing/plans"), api("/api/admin/billing/ledger")]);
-    els.tabContent.innerHTML = `
-      <div class="split-3">
-        ${plans.items.map((p) => `
-          <div class="card">
-            <div class="card-head">
-              <h3>${escapeHtml(p.name)}</h3>
-              <span class="mono small muted">${p.price_usd_cents ? `$${(p.price_usd_cents / 100).toFixed(2)}/mo` : "Free"}</span>
-            </div>
-            <p class="muted small" style="margin:0 0 14px;">${escapeHtml(p.description)}</p>
-            <div class="kv-list">
-              <div class="kv-row"><span class="kv-key">Daily Messages</span><span class="kv-val mono">${p.daily_message_limit}</span></div>
-              <div class="kv-row"><span class="kv-key">Context Window</span><span class="kv-val mono">${p.context_message_limit} turns</span></div>
-              <div class="kv-row"><span class="kv-key">Memory Limit</span><span class="kv-val mono">${p.memory_item_limit} items</span></div>
-              <div class="kv-row"><span class="kv-key">Monthly Credits</span><span class="kv-val mono">${p.monthly_credits}</span></div>
-              <div class="kv-row"><span class="kv-key">Premium Characters</span><span class="kv-val">${p.allow_premium_characters ? "Included" : "No"}</span></div>
-            </div>
-          </div>`).join("")}
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h3>Credit Ledger</h3>
-          <span class="muted small mono">${ledger.items.length} entries</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Time</th><th>Type</th><th>User</th><th class="num">Amount</th><th class="num">Balance After</th><th>Reason</th></tr></thead>
-            <tbody>
-              ${ledger.items.map((t) => `
-                <tr>
-                  <td class="muted small nowrap">${escapeHtml(formatDate(t.created_at))}</td>
-                  <td class="mono small">${escapeHtml(t.tx_type)}</td>
-                  <td class="mono small muted">${escapeHtml(t.user_id.slice(0, 10))}</td>
-                  <td class="num ${t.amount >= 0 ? "status-ok" : "status-err"}">${t.amount > 0 ? "+" : ""}${t.amount}</td>
-                  <td class="num">${t.balance_after}</td>
-                  <td>${escapeHtml(t.reason)}</td>
-                </tr>`).join("") || `<tr><td colspan="6" class="empty-state">No credit transactions recorded yet.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-  }
-
-  // ==================== ANALYTICS & AUDIT ====================
-  let cachedAnalytics = null;
-  let cachedAuditLogs = [];
-
-  async function renderAnalytics() {
-    const [d, audit] = await Promise.all([api("/api/admin/analytics"), api("/api/admin/audit-logs?limit=150")]);
-    cachedAnalytics = d;
-    cachedAuditLogs = audit.items || [];
-    paintAnalytics();
-  }
-
-  function paintAnalytics() {
-    const d = cachedAnalytics;
-    if (!d) return;
-    const maxCount = Math.max(1, ...d.messages_per_character.map((x) => x.count));
-    const q = state.auditSearch.trim().toLowerCase();
-    const logs = cachedAuditLogs.filter((l) => !q || `${l.action} ${l.target_type} ${l.target_id} ${l.details}`.toLowerCase().includes(q));
-
-    els.tabContent.innerHTML = `
-      <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">Daily Active (DAU)</div><div class="kpi-value">${d.dau}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Weekly Active (WAU)</div><div class="kpi-value">${d.wau}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Monthly Active (MAU)</div><div class="kpi-value">${d.mau}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Avg Model Latency</div><div class="kpi-value">${d.avg_latency_ms !== null ? `${d.avg_latency_ms} ms` : "—"}</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><h3>Messages per Character</h3></div>
-        ${d.messages_per_character.map((c) => `
-          <div class="bar-row">
-            <span class="soft truncate">${escapeHtml(c.character)}</span>
-            <div class="meter-track"><div class="meter-fill" style="width:${Math.round((c.count / maxCount) * 100)}%"></div></div>
-            <span class="num">${c.count}</span>
-          </div>`).join("")}
-      </div>
-
-      <div class="card">
-        <div class="toolbar" style="margin-bottom:14px;">
-          <div>
-            <h3 style="font-size:14.5px;font-weight:600;">Audit Log</h3>
-            <div class="card-sub">Immutable record of admin actions, AI changes, backups, and moderation views.</div>
-          </div>
-          <div class="toolbar-group">
-            <input id="audit-search-input" class="search-input" type="search" placeholder="Filter actions or targets..." value="${escapeHtml(state.auditSearch)}" />
-            <a class="btn ghost small-btn" href="/api/admin/audit-logs/export-csv" download="luvora-audit-logs.csv">Export CSV</a>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
-            <tbody>
-              ${logs.map((l) => `
-                <tr>
-                  <td class="muted small nowrap">${escapeHtml(formatDate(l.created_at))}</td>
-                  <td class="mono small">${escapeHtml(l.action)}</td>
-                  <td class="mono small muted">${escapeHtml(l.target_type || "—")}${l.target_id ? ` / ${escapeHtml(String(l.target_id).slice(0, 12))}` : ""}</td>
-                  <td class="small muted mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(l.details)}">${escapeHtml(l.details || "{}")}</td>
-                </tr>`).join("") || `<tr><td colspan="4" class="empty-state">No audit entries match your search.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-
-    document.getElementById("audit-search-input").addEventListener("input", (e) => {
-      state.auditSearch = e.target.value;
-      const pos = e.target.selectionStart;
-      paintAnalytics();
-      const ref = document.getElementById("audit-search-input");
-      if (ref) { ref.focus(); ref.setSelectionRange(pos, pos); }
-    });
-  }
-
-  // ==================== SYSTEM & OPS ====================
-  async function renderSettings() {
-    const [cfg, diag, backups] = await Promise.all([
-      api("/api/admin/settings"),
-      api("/api/admin/diagnostics"),
-      api("/api/admin/backups"),
-    ]);
-
-    els.tabContent.innerHTML = `
-      <div class="split-2">
-        <div class="card">
-          <div class="card-head">
-            <h3>System Diagnostics</h3>
-            <span class="mono small muted">Python ${escapeHtml(diag.python)} · ${escapeHtml(diag.architecture)}</span>
-          </div>
-          <div class="table-wrap" style="margin:0;padding:0;">
-            <table>
-              <thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
-              <tbody>
-                ${diag.checks.map((ch) => `
-                  <tr>
-                    <td>${escapeHtml(ch.name)}</td>
-                    <td class="${statusClass(ch.status)} mono small">${escapeHtml(ch.status.toUpperCase())}</td>
-                    <td class="mono small muted">${escapeHtml(ch.detail)}</td>
-                  </tr>`).join("")}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>Runtime Configuration</h3>
-            <button id="check-tg-btn" class="btn secondary small-btn" type="button">Check Telegram Bot</button>
-          </div>
-          <div class="kv-list">
-            <div class="kv-row"><span class="kv-key">Environment</span><span class="kv-val mono">${escapeHtml(cfg.app_env)}</span></div>
-            <div class="kv-row"><span class="kv-key">Public URL</span><span class="kv-val mono small">${escapeHtml(cfg.public_base_url || "Polling mode")}</span></div>
-            <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(cfg.telegram_mode)}</span></div>
-            <div class="kv-row"><span class="kv-key">Alina Bot Token</span><span class="kv-val ${cfg.alina_configured ? "status-ok" : "status-warn"}">${cfg.alina_configured ? "Configured" : "Missing"}</span></div>
-            <div class="kv-row"><span class="kv-key">Ryan Bot Token</span><span class="kv-val ${cfg.ryan_configured ? "status-ok" : "status-warn"}">${cfg.ryan_configured ? "Configured" : "Missing"}</span></div>
-            <div class="kv-row"><span class="kv-key">Webhook Secret</span><span class="kv-val">${cfg.webhook_secret_configured ? "Configured" : "Unset"}</span></div>
-            <div class="kv-row"><span class="kv-key">Ollama Host</span><span class="kv-val mono small">${escapeHtml(cfg.ollama_host)}</span></div>
-            <div class="kv-row"><span class="kv-key">Database Records</span><span class="kv-val mono small">${diag.counts.users} users · ${diag.counts.messages} msgs · ${diag.counts.memories} mems</span></div>
-          </div>
-          <div id="tg-status-out" style="margin-top:12px;"></div>
-        </div>
-      </div>
-
-      <div class="split-2">
-        <div class="card">
-          <div class="card-head"><h3>Operational Preferences</h3></div>
-          <form id="sys-settings-form" class="form-stack">
-            <label class="field"><span>Support Contact</span><input name="support_contact" placeholder="@luvora_support" /></label>
-            <div class="form-grid-2">
-              <label class="field"><span>Backup Retention (days)</span><input type="number" name="backup_retention_days" min="1" max="365" value="${cfg.backup_retention_days}" /></label>
-              <label class="field"><span>Log Level</span>
-                <select name="log_level">
-                  ${["DEBUG", "INFO", "WARNING", "ERROR"].map((lvl) => `<option value="${lvl}" ${cfg.log_level === lvl ? "selected" : ""}>${lvl}</option>`).join("")}
-                </select>
-              </label>
-            </div>
-            <label class="field"><span>Public Base URL (HTTPS for webhooks)</span><input name="public_base_url" value="${escapeHtml(cfg.public_base_url)}" placeholder="https://fx.ahsanali.bond" /></label>
-            <button type="submit" class="btn primary">Save Preferences</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>SQLite Backups</h3>
-              <div class="card-sub mono">${escapeHtml(cfg.backup_dir)} · ${backups.items.length} archive(s)</div>
-            </div>
-            <button id="create-backup-btn" class="btn primary small-btn" type="button">Create Snapshot</button>
-          </div>
-          <div class="table-wrap" style="margin:0;padding:0;">
-            <table>
-              <thead><tr><th>Archive</th><th class="num">Size</th><th>SHA-256</th></tr></thead>
-              <tbody>
-                ${backups.items.map((b) => `
-                  <tr>
-                    <td>
-                      <div class="mono small">${escapeHtml(b.name)}</div>
-                      <div class="muted small">${escapeHtml(formatDate(b.created_at))}</div>
-                    </td>
-                    <td class="num small">${formatBytes(b.size_bytes)}</td>
-                    <td class="mono small muted">${escapeHtml(String(b.sha256 || "").slice(0, 12))}…</td>
-                  </tr>`).join("") || `<tr><td colspan="3" class="empty-state">No backups yet. Create your first snapshot above.</td></tr>`}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Telegram Broadcast Announcement</h3>
-            <div class="card-sub">Send a rate-limited update to users on Alina Bot, Ryan Bot, or both bots simultaneously.</div>
-          </div>
-        </div>
-        <form id="broadcast-form" class="form-stack">
-          <label class="field"><span>Target Bot</span>
-            <select name="bot_key">
-              <option value="all">Both Bots (Alina &amp; Ryan)</option>
-              <option value="alina">Alina Bot Only</option>
-              <option value="ryan">Ryan Bot Only</option>
-            </select>
-          </label>
-          <label class="field"><span>Announcement Message (3–1500 chars)</span>
-            <textarea name="message" minlength="3" maxlength="1500" placeholder="Hey! Alina & Ryan just got an update with faster replies and deeper memory. Come say hi!" required></textarea>
-          </label>
-          <div class="quick-actions">
-            <button type="button" class="btn secondary" id="broadcast-preview-btn">Preview Recipient Count</button>
-            <button type="submit" class="btn primary" id="broadcast-send-btn">Send Announcement</button>
-          </div>
-        </form>
-        <div id="broadcast-status" class="muted small" style="margin-top:10px;"></div>
-      </div>
-    `;
-
-    document.getElementById("check-tg-btn").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      const out = document.getElementById("tg-status-out");
-      btn.disabled = true;
-      btn.textContent = "Checking...";
-      try {
-        const res = await api("/api/admin/telegram/status", { method: "POST" });
-        const list = Array.isArray(res.bots) ? res.bots : [res];
-        out.innerHTML = list.map((b) => {
-          if (!b.ok) {
-            return `<div class="alert error" style="margin-top:6px;"><strong>${escapeHtml(b.display_name || b.bot_key || "Bot")}:</strong> ${escapeHtml(b.error || "Telegram API unreachable")}</div>`;
-          }
-          return `
-            <div class="alert success" style="margin-top:6px;">
-              <strong>${escapeHtml(b.display_name || b.bot_key || "Bot")}:</strong> Connected as <strong>@${escapeHtml(b.username || "bot")}</strong> · Mode: <span class="mono">${escapeHtml(b.mode)}</span> · Pending: <span class="mono">${b.pending_updates}</span>
-              ${b.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(b.webhook_url)}</div>` : ""}
-              ${b.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(b.last_error_message)}</div>` : ""}
-            </div>`;
-        }).join("");
-      } catch (err) {
-        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Check Telegram Bot";
       }
     });
 
@@ -2526,84 +2373,58 @@
       btn.disabled = true;
       try {
         const info = await api("/api/admin/backups/create", { method: "POST" });
-        toast(`Created snapshot ${info.name}.`, "ok");
-        renderSettings();
+        toast(`Saved backup ${info.name}.`, "ok");
+        renderAI();
       } catch (err) {
         toast(err.message, "err");
-      } finally {
         btn.disabled = false;
       }
-    });
-
-    document.getElementById("broadcast-preview-btn").addEventListener("click", async () => {
-      const msg = document.querySelector('#broadcast-form [name="message"]').value.trim() || "Preview";
-      const botKey = document.querySelector('#broadcast-form [name="bot_key"]').value || "all";
-      const out = document.getElementById("broadcast-status");
-      try {
-        const res = await api("/api/admin/telegram/broadcast", {
-          method: "POST",
-          body: JSON.stringify({ message: msg, bot_key: botKey, dry_run: true }),
-        });
-        out.textContent = `Ready to deliver to ${res.recipients} active chat(s) for target "${res.bot_key}".`;
-      } catch (err) {
-        out.textContent = err.message;
-      }
-    });
-
-    document.getElementById("broadcast-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const msg = fd.get("message");
-      const botKey = fd.get("bot_key") || "all";
-      openModal(
-        "Confirm Broadcast",
-        `
-          <p class="soft" style="margin:0;">Send this message to active Telegram users (${escapeHtml(botKey)})? This action is recorded in the audit log.</p>
-          <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
-          <div class="modal-actions">
-            <button type="button" class="btn ghost" id="bc-cancel">Cancel</button>
-            <button type="button" class="btn primary" id="bc-confirm">Send Now</button>
-          </div>
-        `,
-        (body) => {
-          body.querySelector("#bc-cancel").addEventListener("click", closeModal);
-          body.querySelector("#bc-confirm").addEventListener("click", async (ev) => {
-            ev.currentTarget.disabled = true;
-            try {
-              const res = await api("/api/admin/telegram/broadcast", {
-                method: "POST",
-                body: JSON.stringify({ message: msg, bot_key: botKey, dry_run: false }),
-              });
-              toast(`Broadcast sent to ${res.sent} user(s) (${res.failed} failed).`, "ok");
-              document.getElementById("broadcast-status").textContent = `Delivered: ${res.sent} · Failed: ${res.failed}`;
-              closeModal();
-            } catch (err) {
-              toast(err.message, "err");
-              ev.currentTarget.disabled = false;
-            }
-          });
-        }
-      );
     });
 
     document.getElementById("sys-settings-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const values = {
-        backup_retention_days: Number(fd.get("backup_retention_days") || 14),
-        log_level: fd.get("log_level"),
-        public_base_url: fd.get("public_base_url"),
-      };
+      const values = { public_base_url: String(fd.get("public_base_url") || "").trim() };
       const support = String(fd.get("support_contact") || "").trim();
       if (support) values.support_contact = support;
       try {
         await api("/api/admin/settings", { method: "PATCH", body: JSON.stringify({ values }) });
-        toast("Operational preferences saved to database.", "ok");
-        renderSettings();
+        toast("Settings saved.", "ok");
+        renderAI();
       } catch (err) {
         toast(err.message, "err");
       }
     });
+
+    document.getElementById("open-audit-btn").addEventListener("click", openAuditModal);
+  }
+
+  async function openAuditModal() {
+    openModal("Recent Admin Activity", `<div class="muted small">Loading audit log...</div>`);
+    try {
+      const data = await api("/api/admin/audit-logs?limit=40");
+      els.modalBody.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="muted small">${data.items.length} recent record(s)</span>
+          <a class="btn ghost small-btn" href="/api/admin/audit-logs/export-csv" download="luvora-audit-logs.csv">Export CSV</a>
+        </div>
+        <div class="table-wrap" style="margin:0;padding:0;">
+          <table>
+            <thead><tr><th>Time</th><th>Action</th><th>Target</th></tr></thead>
+            <tbody>
+              ${data.items.map((l) => `
+                <tr>
+                  <td class="muted small nowrap">${escapeHtml(formatDate(l.created_at))}</td>
+                  <td class="mono small">${escapeHtml(l.action)}</td>
+                  <td class="mono small muted">${escapeHtml(l.target_type || "—")}${l.target_id ? ` / ${escapeHtml(String(l.target_id).slice(0, 14))}` : ""}</td>
+                </tr>`).join("") || `<tr><td colspan="3" class="empty-state">No audit logs yet.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } catch (err) {
+      els.modalBody.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+    }
   }
 
   let autoRefreshTimer = null;

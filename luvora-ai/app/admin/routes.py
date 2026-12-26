@@ -623,15 +623,18 @@ async def admin_warmup_ai(
 @router.get("/conversations")
 def list_conversation_metadata(
     flagged_only: bool = Query(default=False),
+    bot_key: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Privacy-preserving metadata list: message text is NEVER returned here."""
-    stmt = select(Conversation).order_by(Conversation.updated_at.desc()).limit(limit)
+    stmt = select(Conversation).order_by(Conversation.updated_at.desc())
     if flagged_only:
         stmt = stmt.where(Conversation.is_flagged.is_(True))
-    convs = list(db.scalars(stmt).all())
+    if bot_key and bot_key.strip().lower() in ALL_BOT_KEYS:
+        stmt = stmt.where(Conversation.bot_key == bot_key.strip().lower())
+    convs = list(db.scalars(stmt.limit(limit)).all())
     items = []
     for c in convs:
         char = db.get(Character, c.character_id)
@@ -1241,14 +1244,53 @@ async def admin_security_test(
     }
 
 
+@router.get("/telegram/broadcasts")
+def admin_list_broadcasts(
+    limit: int = Query(default=15, ge=1, le=50),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return recent broadcast campaigns from the immutable audit log."""
+    logs = list(
+        db.scalars(
+            select(AuditLog)
+            .where(AuditLog.action == "telegram.broadcast_sent")
+            .order_by(AuditLog.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+    items = []
+    for entry in logs:
+        try:
+            details = json.loads(entry.details_json or "{}")
+        except json.JSONDecodeError:
+            details = {}
+        items.append(
+            {
+                "id": entry.id,
+                "bot_key": details.get("bot_key", entry.target_id or "all"),
+                "audience": details.get("audience", "all"),
+                "parse_mode": details.get("parse_mode", "plain"),
+                "silent": bool(details.get("silent", False)),
+                "sent": int(details.get("sent", 0)),
+                "failed": int(details.get("failed", 0)),
+                "per_bot": details.get("per_bot", {}),
+                "preview": details.get("preview", ""),
+                "created_at": entry.created_at.isoformat() if entry.created_at else None,
+            }
+        )
+    return {"items": items}
+
+
 @router.post("/telegram/broadcast")
 async def admin_telegram_broadcast(
     request: Request,
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Send a rate-limited announcement to active Telegram users (supports dry_run & per-bot targeting)."""
+    """Send a rate-limited announcement to active Telegram users across Alina, Ryan, or both bots."""
     import asyncio
+    import httpx
     from app.models.user import UserPreference
 
     admin, session = auth
@@ -1257,41 +1299,61 @@ async def admin_telegram_broadcast(
     text = str(body.get("message", "")).strip()
     dry_run = bool(body.get("dry_run", True))
     raw_bot = str(body.get("bot_key", "all")).strip().lower()
+    audience = str(body.get("audience", "all")).strip().lower()
+    parse_mode_raw = str(body.get("parse_mode", "plain")).strip()
+    silent = bool(body.get("silent", False))
+
     if raw_bot not in {"all", *ALL_BOT_KEYS}:
         raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, or default.")
+    if audience not in {"all", "active_7d", "active_24h"}:
+        raise HTTPException(status_code=400, detail="audience must be all, active_7d, or active_24h.")
+    if parse_mode_raw.lower() not in {"plain", "html"}:
+        raise HTTPException(status_code=400, detail="parse_mode must be plain or HTML.")
     if len(text) < 3 or len(text) > 1500:
         raise HTTPException(status_code=400, detail="Message must be between 3 and 1500 characters.")
 
+    settings = get_settings()
     tg_apps = getattr(request.app.state, "telegram_apps", None) or {}
     if not tg_apps and getattr(request.app.state, "telegram_app", None):
         tg_apps = {"default": request.app.state.telegram_app}
 
     target_keys = list(DUAL_BOT_KEYS) if raw_bot == "all" else [raw_bot]
-    if raw_bot == "all" and not any(k in tg_apps for k in DUAL_BOT_KEYS) and "default" in tg_apps:
-        target_keys = ["default"]
+    if raw_bot == "all" and not any(settings.bot_token_for(k) or (k in tg_apps) for k in DUAL_BOT_KEYS):
+        if settings.bot_token_for("default") or "default" in tg_apps:
+            target_keys = ["default"]
 
-    # Build (bot_key, chat_id) delivery pairs scoped to users who interacted with each bot
-    deliveries: list[tuple[str, int]] = []
-    seen_pairs: set[tuple[str, int]] = set()
+    # Build active Telegram chat lookup with optional recency filter
+    user_stmt = (
+        select(TelegramAccount)
+        .join(User, User.id == TelegramAccount.user_id)
+        .where(User.status == "active", TelegramAccount.chat_id.is_not(None))
+    )
+    if audience == "active_7d":
+        user_stmt = user_stmt.where(User.last_active_at >= datetime.now(timezone.utc) - timedelta(days=7))
+    elif audience == "active_24h":
+        user_stmt = user_stmt.where(User.last_active_at >= datetime.now(timezone.utc) - timedelta(hours=24))
+
     active_accounts = {
-        acc.user_id: acc.chat_id
-        for acc in db.scalars(
-            select(TelegramAccount)
-            .join(User, User.id == TelegramAccount.user_id)
-            .where(User.status == "active", TelegramAccount.chat_id.is_not(None))
-        ).all()
+        acc.user_id: int(acc.chat_id)
+        for acc in db.scalars(user_stmt).all()
         if acc.chat_id is not None
     }
+
+    deliveries: list[tuple[str, int]] = []
+    seen_pairs: set[tuple[str, int]] = set()
+    per_bot_counts: dict[str, int] = {k: 0 for k in target_keys}
 
     for bk in target_keys:
         if bk == "default":
             for chat_id in active_accounts.values():
-                pair = (bk, int(chat_id))
+                pair = (bk, chat_id)
                 if pair not in seen_pairs:
                     seen_pairs.add(pair)
                     deliveries.append(pair)
+                    per_bot_counts[bk] = per_bot_counts.get(bk, 0) + 1
         else:
             conv_uids = set(db.scalars(select(Conversation.user_id).where(Conversation.bot_key == bk)).all())
+            msg_uids = set(db.scalars(select(Message.user_id).where(Message.bot_key == bk)).all())
             pref_uids = set(
                 db.scalars(
                     select(UserPreference.user_id).where(
@@ -1300,36 +1362,73 @@ async def admin_telegram_broadcast(
                     )
                 ).all()
             )
-            for uid in conv_uids | pref_uids:
+            for uid in conv_uids | msg_uids | pref_uids:
                 chat_id = active_accounts.get(uid)
                 if chat_id is not None:
-                    pair = (bk, int(chat_id))
+                    pair = (bk, chat_id)
                     if pair not in seen_pairs:
                         seen_pairs.add(pair)
                         deliveries.append(pair)
+                        per_bot_counts[bk] = per_bot_counts.get(bk, 0) + 1
 
     if dry_run:
-        return {"dry_run": True, "bot_key": raw_bot, "recipients": len(deliveries)}
+        return {
+            "dry_run": True,
+            "bot_key": raw_bot,
+            "audience": audience,
+            "recipients": len(deliveries),
+            "per_bot_recipients": per_bot_counts,
+        }
 
-    if not tg_apps:
+    available_senders = {k: (k in tg_apps or bool(settings.bot_token_for(k))) for k in target_keys}
+    if not any(available_senders.values()):
         raise HTTPException(
             status_code=503,
-            detail="No Telegram bots are running in this process. Configure ALINA_BOT_TOKEN / RYAN_BOT_TOKEN.",
+            detail="No Telegram bots are configured. Add ALINA_BOT_TOKEN / RYAN_BOT_TOKEN in .env.",
         )
 
+    tg_parse_mode = "HTML" if parse_mode_raw.lower() == "html" else None
     sent = 0
     failed = 0
-    for bk, chat_id in deliveries:
-        tg_app = tg_apps.get(bk)
-        if tg_app is None:
-            failed += 1
-            continue
-        try:
-            await tg_app.bot.send_message(chat_id=chat_id, text=text)
-            sent += 1
-        except Exception:
-            failed += 1
-        await asyncio.sleep(0.06)
+    per_bot_results: dict[str, dict[str, int]] = {k: {"sent": 0, "failed": 0} for k in target_keys}
+
+    async with httpx.AsyncClient(timeout=12.0) as http_client:
+        for bk, chat_id in deliveries:
+            tg_app = tg_apps.get(bk)
+            token = settings.bot_token_for(bk)
+            ok = False
+            if tg_app is not None:
+                try:
+                    await tg_app.bot.send_message(
+                        chat_id=chat_id,
+                        text=text,
+                        parse_mode=tg_parse_mode,
+                        disable_notification=silent,
+                    )
+                    ok = True
+                except Exception:
+                    ok = False
+            elif token:
+                payload_json: dict[str, Any] = {
+                    "chat_id": chat_id,
+                    "text": text,
+                    "disable_notification": silent,
+                }
+                if tg_parse_mode:
+                    payload_json["parse_mode"] = tg_parse_mode
+                try:
+                    resp = await http_client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload_json)
+                    ok = bool(resp.status_code == 200 and resp.json().get("ok"))
+                except Exception:
+                    ok = False
+
+            if ok:
+                sent += 1
+                per_bot_results.setdefault(bk, {"sent": 0, "failed": 0})["sent"] += 1
+            else:
+                failed += 1
+                per_bot_results.setdefault(bk, {"sent": 0, "failed": 0})["failed"] += 1
+            await asyncio.sleep(0.06)
 
     write_audit_log(
         db,
@@ -1337,10 +1436,28 @@ async def admin_telegram_broadcast(
         actor_id=admin.id,
         target_type="telegram",
         target_id=raw_bot,
-        details={"bot_key": raw_bot, "sent": sent, "failed": failed, "length": len(text)},
+        details={
+            "bot_key": raw_bot,
+            "audience": audience,
+            "parse_mode": "HTML" if tg_parse_mode else "plain",
+            "silent": silent,
+            "sent": sent,
+            "failed": failed,
+            "per_bot": per_bot_results,
+            "preview": text[:160],
+            "length": len(text),
+        },
     )
     db.commit()
-    return {"dry_run": False, "bot_key": raw_bot, "recipients": len(deliveries), "sent": sent, "failed": failed}
+    return {
+        "dry_run": False,
+        "bot_key": raw_bot,
+        "audience": audience,
+        "recipients": len(deliveries),
+        "sent": sent,
+        "failed": failed,
+        "per_bot": per_bot_results,
+    }
 
 
 @router.post("/users/{user_id}/reset-quota")

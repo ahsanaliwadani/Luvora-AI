@@ -86,7 +86,7 @@ def get_or_register_telegram_user(
 
     user = User(
         display_name=f"{first_name} {last_name}".strip() or "Telegram User",
-        preferred_nickname=first_name[:24] if first_name else "",
+        preferred_nickname="",
         preferred_language="auto",
         response_mode="normal",
         communication_style="friendly",

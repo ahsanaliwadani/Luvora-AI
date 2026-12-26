@@ -193,3 +193,85 @@ def test_admin_bot_management_endpoints_and_runtime_pause(client, db):
     # Re-enable Alina
     save_bot_runtime_config(db, "alina", {"enabled": True})
     db.commit()
+
+
+def test_dual_bot_broadcast_targeting_and_delivery(client, db):
+    from types import SimpleNamespace
+    from app.main import app
+
+    client.post(
+        "/api/admin/auth/bootstrap",
+        json={"username": "bc_admin", "email": "bc@luvora.test", "password": "StrongPassword!123"},
+    )
+    csrf = client.get("/api/admin/auth/me").json()["csrf_token"]
+
+    # User 1 chatted on Alina only; User 2 chatted on Ryan only; User 3 chatted on both
+    get_or_register_telegram_user(db, telegram_user_id=81001, chat_id=81001, first_name="Aisha", bot_key="alina")
+    get_or_register_telegram_user(db, telegram_user_id=81002, chat_id=81002, first_name="Bilal", bot_key="ryan")
+    get_or_register_telegram_user(db, telegram_user_id=81003, chat_id=81003, first_name="Zara", bot_key="alina")
+    get_or_register_telegram_user(db, telegram_user_id=81003, chat_id=81003, first_name="Zara", bot_key="ryan")
+    db.commit()
+
+    # Dry-run checks per-bot isolation
+    dry_alina = client.post(
+        "/api/admin/telegram/broadcast",
+        json={"bot_key": "alina", "message": "Hello from Alina!", "dry_run": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert dry_alina.status_code == 200
+    assert dry_alina.json()["recipients"] == 2
+    assert dry_alina.json()["per_bot_recipients"]["alina"] == 2
+
+    dry_both = client.post(
+        "/api/admin/telegram/broadcast",
+        json={"bot_key": "all", "message": "Hello from both!", "dry_run": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert dry_both.status_code == 200
+    assert dry_both.json()["recipients"] == 4
+    assert dry_both.json()["per_bot_recipients"] == {"alina": 2, "ryan": 2}
+
+    # Live send via mock bot objects attached to app.state.telegram_apps
+    sent_log: list[tuple[str, int, str, str | None, bool]] = []
+
+    def make_fake_app(label: str):
+        class FakeBot:
+            async def send_message(self, *, chat_id, text, parse_mode=None, disable_notification=False):
+                sent_log.append((label, chat_id, text, parse_mode, disable_notification))
+
+        return SimpleNamespace(bot=FakeBot())
+
+    prev_apps = getattr(app.state, "telegram_apps", None)
+    app.state.telegram_apps = {"alina": make_fake_app("alina"), "ryan": make_fake_app("ryan")}
+    try:
+        send_resp = client.post(
+            "/api/admin/telegram/broadcast",
+            json={
+                "bot_key": "all",
+                "audience": "all",
+                "parse_mode": "HTML",
+                "silent": True,
+                "message": "<b>Evening update</b> from Luvora AI!",
+                "dry_run": False,
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert send_resp.status_code == 200
+        sdata = send_resp.json()
+        assert sdata["sent"] == 4
+        assert sdata["failed"] == 0
+        assert sdata["per_bot"] == {"alina": {"sent": 2, "failed": 0}, "ryan": {"sent": 2, "failed": 0}}
+        assert len(sent_log) == 4
+        assert {cid for k, cid, *_ in sent_log if k == "alina"} == {81001, 81003}
+        assert {cid for k, cid, *_ in sent_log if k == "ryan"} == {81002, 81003}
+
+        hist_resp = client.get("/api/admin/telegram/broadcasts")
+        assert hist_resp.status_code == 200
+        items = hist_resp.json()["items"]
+        assert len(items) >= 1
+        assert items[0]["bot_key"] == "all"
+        assert items[0]["sent"] == 4
+        assert items[0]["parse_mode"] == "HTML"
+    finally:
+        app.state.telegram_apps = prev_apps
+

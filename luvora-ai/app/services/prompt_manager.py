@@ -79,39 +79,42 @@ def _select_matching_example(
         if not parsed:
             return None
 
-        low_msg = (user_message or "").lower()
+        low_msg = (user_message or "").strip().lower()
+        candidates = [(u, a) for u, a in parsed if u.strip().lower() != low_msg]
+        pool = candidates or parsed
+
         if "ryan" in low_msg or "alina" in low_msg:
-            for u, a in parsed:
+            for u, a in pool:
                 if "ryan" in u.lower() or "alina" in u.lower():
                     return (u, a)
 
         if detected_language == "roman_ur":
-            for u, a in parsed:
+            for u, a in pool:
                 if _ROMAN_URDU_HINT_RE.search(u):
                     return (u, a)
         if detected_language == "ur":
-            for u, a in parsed:
+            for u, a in pool:
                 if any("\u0600" <= ch <= "\u06ff" for ch in u):
                     return (u, a)
         if intent == "supportive":
-            for u, a in parsed:
+            for u, a in pool:
                 if any(k in u.lower() for k in ("acha nahi", "stressed", "tired", "rough", "neend")):
                     return (u, a)
         if intent == "warm_friendly":
-            for u, a in parsed:
+            for u, a in pool:
                 if any(k in u.lower() for k in ("love", "miss", "good night", "sweet", "cute")):
                     return (u, a)
         if intent == "greeting":
-            for u, a in parsed:
+            for u, a in pool:
                 if u.lower().startswith(("hi", "hey", "hello", "salam")):
                     return (u, a)
         if intent in {"playful", "creative"}:
-            for u, a in parsed:
+            for u, a in pool:
                 if any(k in u.lower() for k in ("bored", "cute", "music", "doing")):
                     return (u, a)
-            if len(parsed) >= 3:
-                return parsed[2]
-        return parsed[0]
+            if len(pool) >= 3:
+                return pool[2]
+        return pool[0]
     except Exception:
         return None
 
@@ -121,16 +124,16 @@ def _cross_character_note(character_slug: str, bot_key: str) -> str:
     key = (bot_key or "").strip().lower()
     if slug == "alina" or key == "alina":
         return (
-            "Cross-character awareness: You know Ryan is another fictional AI character on LUVORA AI "
-            "(with his own separate bot, conversations, and private memory). Never pretend to be Ryan or claim access to his private chats."
+            "Cross-character awareness: Ryan is another fictional AI character on Luvora AI "
+            "(with his own separate bot, conversations, and private memory) — you cannot read or access Ryan's private chats, and never pretend to be Ryan."
         )
     if slug == "ryan" or key == "ryan":
         return (
-            "Cross-character awareness: You know Alina is another fictional AI character on LUVORA AI "
-            "(with her own separate bot, conversations, and private memory). Never pretend to be Alina or claim access to her private chats."
+            "Cross-character awareness: Alina is another fictional AI character on Luvora AI "
+            "(with her own separate bot, conversations, and private memory) — you cannot read or access Alina's private chats, and never pretend to be Alina."
         )
     return (
-        "Platform context: Alina and Ryan are also fellow fictional AI companions on LUVORA AI, "
+        "Platform context: Alina and Ryan are also fellow fictional AI companions on Luvora AI, "
         "each with completely separate conversations and private memory."
     )
 
