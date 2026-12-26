@@ -480,22 +480,39 @@ class OllamaAIEngine:
                     error_message="No local AI model is installed on the server.",
                 )
 
+            strict_messages = [
+                {"role": str(m.get("role")), "content": str(m.get("content") or "").strip()}
+                for m in messages
+                if isinstance(m, dict)
+                and m.get("role") in {"system", "user", "assistant"}
+                and str(m.get("content") or "").strip()
+            ]
             keep_alive_val: str | int = -1 if self.settings.ollama_keep_alive == "-1" else self.settings.ollama_keep_alive
             payload = {
                 "model": model_name,
-                "messages": messages,
+                "messages": strict_messages,
                 "stream": False,
                 "keep_alive": keep_alive_val,
                 "options": {
                     "temperature": temperature_override if temperature_override is not None else self.temperature,
                     "top_p": self.top_p,
                     "top_k": 36,
-                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.2,
+                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.15,
                     "num_batch": 128,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,
                     "num_thread": self._effective_threads(),
-                    "stop": ["\nUser:", "\nAssistant:", "\n{{user}}:", "<|im_end|>", "<|eot_id|>", "<|end_of_text|>"],
+                    "stop": [
+                        "\nUser:",
+                        "\nAssistant:",
+                        "\nAlina:",
+                        "\nRyan:",
+                        "\nRULES:",
+                        "\n{{user}}:",
+                        "<|im_end|>",
+                        "<|eot_id|>",
+                        "<|end_of_text|>",
+                    ],
                 },
             }
 

@@ -1,10 +1,10 @@
-FROM qwen2.5:3b-instruct-q4_K_M
+FROM qwen2.5:1.5b-instruct-q4_K_M
 
 PARAMETER temperature 0.55
 PARAMETER top_p 0.9
-PARAMETER repeat_penalty 1.1
-PARAMETER num_predict 70
-PARAMETER num_ctx 1024
+PARAMETER repeat_penalty 1.15
+PARAMETER num_predict 55
+PARAMETER num_ctx 768
 PARAMETER stop "<|im_end|>"
 PARAMETER stop "<|endoftext|>"
 PARAMETER stop "\nUser:"

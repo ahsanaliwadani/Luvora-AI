@@ -361,8 +361,8 @@ def test_recommended_models_and_tag_validation(db):
     )
     db.flush()
     assert eng.load_runtime_settings_from_db(db) is True
-    assert eng.primary_model == "qwen2.5:3b-instruct-q4_K_M"
-    assert eng.fallback_model == "qwen2.5:1.5b-instruct-q4_K_M"
+    assert eng.primary_model == "qwen2.5:1.5b-instruct-q4_K_M"
+    assert eng.fallback_model == "qwen2.5:3b-instruct-q4_K_M"
 
     # Verify Pakistani SMS slang detection & anti-Hindi prompt instructions
     assert detect_language("hru kasi ho jan") == "roman_ur"

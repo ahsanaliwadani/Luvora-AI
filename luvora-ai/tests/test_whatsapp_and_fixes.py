@@ -221,3 +221,27 @@ def test_unified_broadcast_whatsapp_and_both_channels(client, db):
         json={"channel": "both", "bot_key": "alina", "message": "Unified promo!", "dry_run": True},
     )
     assert both_dry.status_code == 200 and both_dry.json()["recipients"] == 2
+
+
+def test_prompt_leak_cleaner_and_short_greeting_rag_skip():
+    """Ensure leaked prompt instructions/prefixes are stripped and short greetings skip RAG."""
+    from app.security.sanitize import sanitize_model_output
+    from app.services.training_service import is_short_greeting
+
+    leaked = (
+        "Ryan: Yaar, main theek hoon. Tum sunao?\n"
+        "RULES: Never break character.\n"
+        "Reply in 1-2 sentences max, warm and human-like."
+    )
+    cleaned = sanitize_model_output(leaked)
+    assert "Reply in 1-2 sentences" not in cleaned
+    assert "warm and human-like" not in cleaned
+    assert "RULES:" not in cleaned
+    assert not cleaned.startswith("Ryan:")
+    assert "Yaar, main theek hoon." in cleaned
+
+    assert is_short_greeting("hi") is True
+    assert is_short_greeting("hru jan kkrh") is True
+    assert is_short_greeting("Salam!") is True
+    assert is_short_greeting("Aaj office mein boss se bahut msla hua tha yaar") is False
+    assert is_short_greeting("Can you explain EasyPaisa refund policy?") is False

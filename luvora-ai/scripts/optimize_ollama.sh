@@ -10,8 +10,8 @@ DB_FILE="${APP_DIR}/data/luvora.db"
 OVERRIDE_DIR="/etc/systemd/system/ollama.service.d"
 OVERRIDE_FILE="${OVERRIDE_DIR}/override.conf"
 
-PRIMARY_MODEL="qwen2.5:3b-instruct-q4_K_M"
-BACKUP_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
+PRIMARY_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
+BACKUP_MODEL="qwen2.5:3b-instruct-q4_K_M"
 UNUSED_MODELS=(
   "qwen2.5:0.5b-instruct-q4_K_M"
   "gemma2:2b-instruct-q4_K_M"
@@ -81,7 +81,7 @@ echo "=== [4/8] Rebuilding clean anti-gibberish Modelfiles (alina-model & ryan-m
 ollama create alina-model -f "${APP_DIR}/ollama/Modelfile.alina"
 ollama create ryan-model -f "${APP_DIR}/ollama/Modelfile.ryan"
 
-echo "=== [5/8] Locking .env settings (60s timeout, keep_alive=-1, num_ctx=1024, temp=0.35) ==="
+echo "=== [5/8] Locking .env settings (60s timeout, keep_alive=-1, num_ctx=768, max_tokens=55, temp=0.55) ==="
 if [[ -f "${ENV_FILE}" ]]; then
   cp "${ENV_FILE}" "${ENV_FILE}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
 fi
@@ -92,16 +92,16 @@ from pathlib import Path
 env_path = Path(sys.argv[1])
 updates = {
     "OLLAMA_HOST": '"http://127.0.0.1:11434"',
-    "OLLAMA_PRIMARY_MODEL": '"qwen2.5:3b-instruct-q4_K_M"',
-    "OLLAMA_FALLBACK_MODEL": '"qwen2.5:1.5b-instruct-q4_K_M"',
+    "OLLAMA_PRIMARY_MODEL": '"qwen2.5:1.5b-instruct-q4_K_M"',
+    "OLLAMA_FALLBACK_MODEL": '"qwen2.5:3b-instruct-q4_K_M"',
     "OLLAMA_TIMEOUT_SECONDS": '"60"',
     "OLLAMA_KEEP_ALIVE": '"-1"',
     "OLLAMA_CONCURRENCY_LIMIT": '"1"',
-    "OLLAMA_NUM_CTX": '"1024"',
+    "OLLAMA_NUM_CTX": '"768"',
     "OLLAMA_NUM_THREADS": '"1"',
-    "OLLAMA_MAX_TOKENS": '"75"',
-    "OLLAMA_TEMPERATURE": '"0.35"',
-    "OLLAMA_TOP_P": '"0.8"',
+    "OLLAMA_MAX_TOKENS": '"55"',
+    "OLLAMA_TEMPERATURE": '"0.55"',
+    "OLLAMA_TOP_P": '"0.9"',
     "OLLAMA_RAM_WARN_PERCENT": '"90"',
 }
 
@@ -126,7 +126,7 @@ env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 print("Updated .env keys:", ", ".join(sorted(updates.keys())))
 PY
 
-echo "=== [6/8] Locking SQLite system_settings('ai_runtime') to 3B/1.5B ==="
+echo "=== [6/8] Locking SQLite system_settings('ai_runtime') to fast 1.5B (fallback 3B) ==="
 if [[ -f "${DB_FILE}" ]]; then
   python3 - "${DB_FILE}" <<'PY'
 import json, sqlite3, sys
@@ -142,12 +142,12 @@ if not cur.fetchone():
     sys.exit(0)
 
 payload = json.dumps({
-    "primary_model": "qwen2.5:3b-instruct-q4_K_M",
-    "fallback_model": "qwen2.5:1.5b-instruct-q4_K_M",
-    "temperature": 0.35,
-    "top_p": 0.8,
-    "max_tokens": 75,
-    "num_ctx": 1024,
+    "primary_model": "qwen2.5:1.5b-instruct-q4_K_M",
+    "fallback_model": "qwen2.5:3b-instruct-q4_K_M",
+    "temperature": 0.55,
+    "top_p": 0.9,
+    "max_tokens": 55,
+    "num_ctx": 768,
     "concurrency_limit": 1,
 })
 now = datetime.now(timezone.utc).isoformat()
@@ -159,30 +159,40 @@ cur.execute(
         value_json = excluded.value_json,
         updated_at = excluded.updated_at
     """,
-    ("ai_runtime", payload, "ai", "Runtime AI generation parameters (locked to Qwen 2.5 3B/1.5B)", now),
+    ("ai_runtime", payload, "ai", "Runtime AI generation parameters (fast Qwen 2.5 1.5B primary, 3B fallback)", now),
 )
 conn.commit()
 conn.close()
-print("Locked ai_runtime in SQLite -> qwen2.5:3b-instruct-q4_K_M (fallback 1.5B, temp=0.35, ctx=1024)")
+print("Locked ai_runtime in SQLite -> qwen2.5:1.5b-instruct-q4_K_M (fallback 3B, temp=0.55, top_p=0.9, max_tokens=55, ctx=768)")
 PY
 else
   echo "SQLite DB not found at ${DB_FILE} yet — .env defaults will apply automatically on first boot."
 fi
 
-echo "=== [7/8] Restarting Luvora AI services ==="
+echo "=== [7/8] Restarting Luvora AI services & WhatsApp bridge ==="
 if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-ai 2>/dev/null; then
   ${SUDO} systemctl restart luvora-ai
   if systemctl is-enabled --quiet luvora-bot-polling 2>/dev/null; then
     ${SUDO} systemctl restart luvora-bot-polling
   fi
 fi
+APP_USER="${SUDO_USER:-$(id -un)}"
+if command -v pm2 >/dev/null 2>&1; then
+  if [[ "${EUID}" -eq 0 && "${APP_USER}" != "root" ]]; then
+    if sudo -u "${APP_USER}" pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+      sudo -u "${APP_USER}" pm2 restart luvora-whatsapp || true
+    fi
+  elif pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    pm2 restart luvora-whatsapp || true
+  fi
+fi
 
 echo "=== [8/8] Pre-warming ${PRIMARY_MODEL} & verifying all 3 languages ==="
 curl -sS --max-time 120 http://127.0.0.1:11434/api/chat -d '{
-  "model": "qwen2.5:3b-instruct-q4_K_M",
+  "model": "qwen2.5:1.5b-instruct-q4_K_M",
   "stream": false,
   "keep_alive": -1,
-  "options": {"num_predict": 1, "num_ctx": 1024},
+  "options": {"num_predict": 1, "num_ctx": 768},
   "messages": [{"role": "user", "content": "hi"}]
 }' >/dev/null
 

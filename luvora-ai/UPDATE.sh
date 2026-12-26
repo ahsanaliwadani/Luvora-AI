@@ -39,6 +39,12 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-a
   fi
 fi
 
+if command -v pm2 >/dev/null 2>&1; then
+  if run_as_app_user pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    run_as_app_user pm2 restart luvora-whatsapp || true
+  fi
+fi
+
 echo "Waiting for API server on http://127.0.0.1:8000..."
 READY=0
 for i in $(seq 1 20); do

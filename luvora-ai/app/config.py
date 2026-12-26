@@ -59,19 +59,19 @@ class Settings(BaseSettings):
     support_contact: str = "@luvora_support"
     admin_telegram_ids: str = ""  # comma-separated numeric Telegram chat IDs for payment approvals & /human alerts
 
-    # Local AI Engine (Ollama) — tuned for 1 OCPU / 6GB RAM (EN + Roman Urdu + Urdu)
+    # Local AI Engine (Ollama) — tuned for fast 3-5s responses on 1 OCPU / 6GB RAM
     ollama_host: str = "http://127.0.0.1:11434"
-    ollama_primary_model: str = "qwen2.5:3b-instruct-q4_K_M"
-    ollama_fallback_model: str = "qwen2.5:1.5b-instruct-q4_K_M"
+    ollama_primary_model: str = "qwen2.5:1.5b-instruct-q4_K_M"
+    ollama_fallback_model: str = "qwen2.5:3b-instruct-q4_K_M"
     ollama_timeout_seconds: int = Field(default=60, ge=5, le=300)
     ollama_max_retries: int = Field(default=1, ge=0, le=3)
     ollama_concurrency_limit: int = Field(default=1, ge=1, le=4)
     ollama_queue_max_size: int = Field(default=10, ge=1, le=100)
-    ollama_num_ctx: int = Field(default=1024, ge=256, le=8192)
+    ollama_num_ctx: int = Field(default=768, ge=256, le=8192)
     ollama_num_threads: int = Field(default=0, ge=0, le=16)  # 0 = auto-detect host CPUs
     ollama_temperature: float = Field(default=0.55, ge=0.0, le=2.0)
     ollama_top_p: float = Field(default=0.9, ge=0.1, le=1.0)
-    ollama_max_tokens: int = Field(default=70, ge=32, le=1024)
+    ollama_max_tokens: int = Field(default=55, ge=32, le=1024)
     ollama_ram_warn_percent: int = Field(default=90, ge=50, le=98)
     ollama_keep_alive: str = "-1"
 

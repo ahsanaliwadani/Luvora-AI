@@ -98,20 +98,56 @@ _ASSISTANT_SENTENCE_RE = re.compile(
     re.IGNORECASE,
 )
 _MD_HEADING_RE = re.compile(r"^#{1,4}\s+", re.MULTILINE)
+_LEAKED_LINE_RE = re.compile(
+    r"^\s*(?:RULES|SYSTEM|INSTRUCTIONS|GUIDELINES|NOTE|SMS\s+slang\s+glossary|Local\s+time\s+vibe|Scene\s+guidelines|User|Assistant|Alina|Ryan)\s*:\s*.*$",
+    re.IGNORECASE,
+)
+_LEAKED_SPEAKER_PREFIX_RE = re.compile(r"^\s*(?:Alina|Ryan|Assistant)\s*:\s*", re.IGNORECASE)
+_LEAKED_SENTENCE_RE = re.compile(
+    r"(?:^|\s+)(?:"
+    r"reply\s+(?:in|with)\s+1[\s\-–]+2\s+(?:short\s+)?(?:warm\s+)?(?:text(?:ing)?\s+)?sentences[^.?!\n]*[.?!]*"
+    r"|keep\s+(?:it|replies|every\s+reply)\s+(?:short|grounded)[^.?!\n]*[.?!]*"
+    r"|match\s+the\s+user'?s\s+exact\s+(?:script|language)[^.?!\n]*[.?!]*"
+    r"|warm\s+and\s+human[\-\s]?like[^.?!\n]*[.?!]*"
+    r"|never\s+pretend\s+to\s+be\s+human[^.?!\n]*[.?!]*"
+    r"|sms\s+slang\s+glossary\s*:[^\n]*"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def sanitize_model_output(text: str) -> str:
-    """Scrub accidental credentials, LLM control tags, essay headings, and assistant clichés from replies."""
+    """Scrub accidental credentials, LLM control tags, leaked prompt instructions, headings, and assistant clichés."""
     cleaned = redact_secrets(strip_invisible_chars(text or ""))
     cleaned = _CONTROL_TAG_RE.sub("", cleaned).strip()
     cleaned = _MD_HEADING_RE.sub("", cleaned).strip()
+
+    # Drop any full line that echoes system rules or speaker transcript markers
+    kept_lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _LEAKED_SPEAKER_PREFIX_RE.match(line):
+            line = _LEAKED_SPEAKER_PREFIX_RE.sub("", line).strip()
+            if not line:
+                continue
+        elif _LEAKED_LINE_RE.match(line):
+            continue
+        kept_lines.append(line)
+    if kept_lines:
+        cleaned = " ".join(kept_lines).strip()
+
     candidate = _ROBOTIC_PREFIX_RE.sub("", cleaned).strip()
     if candidate:
         cleaned = candidate
+    no_leak = _LEAKED_SENTENCE_RE.sub("", cleaned).strip()
+    if no_leak:
+        cleaned = no_leak
     stripped = _ASSISTANT_SENTENCE_RE.sub("", cleaned).strip()
     if stripped:
         cleaned = stripped
-    # Remove any dangling double spaces after sentence stripping
+    # Remove any dangling double spaces or stray trailing punctuation
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned
 

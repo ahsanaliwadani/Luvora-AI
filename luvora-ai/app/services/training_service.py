@@ -62,6 +62,30 @@ class RetrievedTraining:
     matches: list[TrainingMatch] = field(default_factory=list)
 
 
+_SHORT_GREETING_TOKENS = {
+    "hi", "hii", "hiii", "hy", "hey", "heyy", "heyyy", "hello", "helo", "hola", "yo", "sup",
+    "salam", "salaam", "slam", "slm", "assalam", "assalamualaikum", "aoa", "aslam", "walikum", "wsalam",
+    "hru", "kkrh", "kasi", "kasa", "kaise", "kaisi", "kaisa", "ho", "han", "haan", "hn",
+    "kya", "haal", "hal", "ha", "hai", "jan", "jaan", "baby", "babu", "dear", "bro",
+    "thk", "thik", "theek", "hun", "hoon", "ok", "okay", "gm", "gn", "morning", "night",
+    "sun", "suno", "oye", "oi", "alina", "ryan",
+    "سلام", "السلام", "علیکم", "ہیلو", "ہائے", "کیسی", "کیسے", "ہو", "جان",
+}
+_GREETING_PUNCT_RE = re.compile(r"[^\w\u0600-\u06FF\s]+")
+
+
+def is_short_greeting(query: str) -> bool:
+    """Return True for short casual greetings/check-ins that should skip RAG injection."""
+    clean = strip_invisible_chars(query or "").strip().lower()
+    if not clean or len(clean) > 28:
+        return False
+    normalized = _GREETING_PUNCT_RE.sub(" ", clean)
+    tokens = [t for t in normalized.split() if t]
+    if not tokens or len(tokens) > 4:
+        return False
+    return all(t in _SHORT_GREETING_TOKENS for t in tokens)
+
+
 def _extract_keywords(text: str) -> str:
     tokens = [t.lower() for t in _TOKEN_RE.findall(text or "") if t.lower() not in _STOPWORDS]
     deduped = list(dict.fromkeys(tokens))
@@ -264,6 +288,8 @@ def retrieve_training_context(
 ) -> RetrievedTraining:
     """Fetch top real-time snippets & dialogue matches from uploaded .txt training files."""
     target_bot = (bot_key or "all").strip().lower()
+    if target_bot != "support" and is_short_greeting(query):
+        return RetrievedTraining()
     if target_bot not in VALID_TRAINING_BOTS:
         allowed_bots = ["all"]
     elif target_bot == "all":

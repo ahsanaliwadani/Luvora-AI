@@ -406,8 +406,8 @@ async def handle_user_message(
             bot_key=norm_bot,
         )
 
-    # Fetch bounded character- and bot-isolated context
-    context_limit = min(plan.context_message_limit, settings.context_max_messages)
+    # Fetch bounded character- and bot-isolated context (capped to last 6 turns for 1-OCPU speed)
+    context_limit = min(plan.context_message_limit, settings.context_max_messages, 6)
     recent_messages = list(
         db.scalars(
             select(Message)
@@ -426,7 +426,7 @@ async def handle_user_message(
     )
 
     memories = (
-        list_user_memories(db, user_id=user.id, character_id=character.id, bot_key=norm_bot, limit=12)
+        list_user_memories(db, user_id=user.id, character_id=character.id, bot_key=norm_bot, limit=6)
         if user.memory_enabled
         else []
     )
@@ -464,7 +464,7 @@ async def handle_user_message(
     bot_temp = bot_cfg.get("temperature")
     bot_model = str(bot_cfg.get("model_override") or "").strip()
     # Route Alina/Ryan to their configured custom Modelfile when overridden, or
-    # keep using the active primary model (qwen2.5:3b-instruct-q4_K_M) with the
+    # keep using the active primary model (qwen2.5:1.5b-instruct-q4_K_M) with the
     # full dynamic persona & language-locked system prompt above (zero swap thrash).
     gen_kwargs: dict = {"max_tokens_override": max_tok}
     if bot_temp is not None:
