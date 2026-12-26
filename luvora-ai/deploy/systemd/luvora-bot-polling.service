@@ -5,16 +5,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=luvora
-Group=luvora
-WorkingDirectory=/opt/luvora-ai
-EnvironmentFile=/opt/luvora-ai/.env
-ExecStart=/opt/luvora-ai/.venv/bin/python -m app.telegram.bot
+User=__APP_USER__
+Group=__APP_GROUP__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
+ExecStart=__APP_DIR__/.venv/bin/python -m app.telegram.bot
 Restart=always
 RestartSec=5
 MemoryMax=512M
-StandardOutput=append:/opt/luvora-ai/data/logs/bot.log
-StandardError=append:/opt/luvora-ai/data/logs/bot.err.log
+StandardOutput=append:__APP_DIR__/data/logs/bot.log
+StandardError=append:__APP_DIR__/data/logs/bot.err.log
 NoNewPrivileges=true
 PrivateTmp=true
 

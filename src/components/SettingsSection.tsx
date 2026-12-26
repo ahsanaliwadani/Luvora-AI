@@ -289,7 +289,7 @@ export function SettingsSection() {
       <div className="rounded-xl bg-[#0F1320] border border-slate-800/80 p-6">
         <h3 className="text-sm font-semibold text-[#EDF0F7] mb-2">VPS Deployment Secrets</h3>
         <p className="text-sm text-slate-400 leading-relaxed">
-          Bot tokens (<span className="font-mono text-xs text-slate-200">TELEGRAM_BOT_TOKEN</span>), webhook secrets (<span className="font-mono text-xs text-slate-200">WEBHOOK_SECRET_TOKEN</span>), and session keys (<span className="font-mono text-xs text-slate-200">SECRET_KEY</span>) are never stored in browser forms or Git. Generate and store them inside <span className="font-mono text-xs text-slate-200">/opt/luvora-ai/.env</span> via <span className="font-mono text-xs text-slate-200">sudo ./INSTALL.sh</span>.
+          Bot tokens (<span className="font-mono text-xs text-slate-200">TELEGRAM_BOT_TOKEN</span>), webhook secrets (<span className="font-mono text-xs text-slate-200">WEBHOOK_SECRET_TOKEN</span>), and session keys (<span className="font-mono text-xs text-slate-200">SECRET_KEY</span>) are never stored in browser forms or Git. Generate and store them inside <span className="font-mono text-xs text-slate-200">./.env</span> right inside your cloned folder via <span className="font-mono text-xs text-slate-200">./ONE_CLICK_SETUP.sh</span>.
         </p>
       </div>
     </div>

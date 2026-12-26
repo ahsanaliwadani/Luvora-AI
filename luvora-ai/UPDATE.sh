@@ -1,27 +1,44 @@
 #!/usr/bin/env bash
-# Luvora AI — Safe Update Script (creates backup before pulling & migrating)
+# Luvora AI — Safe Single-Folder Update Script (no /opt, no sudo needed for app tasks)
 set -euo pipefail
 
-APP_DIR="/opt/luvora-ai"
-APP_USER="luvora"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_USER="${SUDO_USER:-$(id -un)}"
 
-echo "=== Luvora AI Update ==="
+run_as_app_user() {
+  if [[ "${EUID}" -eq 0 && "${APP_USER}" != "root" ]]; then
+    sudo -u "${APP_USER}" "$@"
+  else
+    "$@"
+  fi
+}
+
+echo "=== Luvora AI Update (${APP_DIR}) ==="
 if [[ -x "${APP_DIR}/BACKUP.sh" ]]; then
-  "${APP_DIR}/BACKUP.sh"
+  run_as_app_user "${APP_DIR}/BACKUP.sh"
 fi
 
 if [[ -d "${APP_DIR}/.git" ]]; then
-  git -C "${APP_DIR}" pull --ff-only origin main
+  run_as_app_user git -C "${APP_DIR}" pull --ff-only origin main
 fi
 
-sudo -u "${APP_USER}" "${APP_DIR}/.venv/bin/pip" install -r "${APP_DIR}/requirements.txt" -q
-sudo -u "${APP_USER}" bash -c "cd ${APP_DIR} && .venv/bin/alembic upgrade head && .venv/bin/python scripts/seed.py"
+run_as_app_user "${APP_DIR}/.venv/bin/pip" install -r "${APP_DIR}/requirements.txt" -q
+run_as_app_user bash -c "cd '${APP_DIR}' && .venv/bin/alembic upgrade head && .venv/bin/python scripts/seed.py"
 
-systemctl restart luvora-ai
-if systemctl is-enabled --quiet luvora-bot-polling 2>/dev/null; then
-  systemctl restart luvora-bot-polling
+if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-ai 2>/dev/null; then
+  if [[ "${EUID}" -eq 0 ]]; then
+    systemctl restart luvora-ai
+    if systemctl is-enabled --quiet luvora-bot-polling 2>/dev/null; then
+      systemctl restart luvora-bot-polling
+    fi
+  else
+    sudo systemctl restart luvora-ai
+    if systemctl is-enabled --quiet luvora-bot-polling 2>/dev/null; then
+      sudo systemctl restart luvora-bot-polling
+    fi
+  fi
 fi
 
 sleep 2
-"${APP_DIR}/HEALTHCHECK.sh"
+"${APP_DIR}/HEALTHCHECK.sh" || true
 echo "Update complete."

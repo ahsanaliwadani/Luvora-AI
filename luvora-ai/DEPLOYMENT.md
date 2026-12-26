@@ -33,7 +33,7 @@ Point your domain's DNS `A` record to your VPS public IP, open ports 80 and 443 
 sudo certbot --nginx -d bot.yourdomain.com
 ```
 
-Verify `TELEGRAM_MODE="webhook"`, `PUBLIC_BASE_URL="https://bot.yourdomain.com"`, and `ADMIN_COOKIE_SECURE="true"` in `/opt/luvora-ai/.env`, then restart:
+Verify `TELEGRAM_MODE="webhook"`, `PUBLIC_BASE_URL="https://bot.yourdomain.com"`, and `ADMIN_COOKIE_SECURE="true"` in `./.env`, then restart:
 
 ```bash
 sudo systemctl restart luvora-ai
@@ -52,7 +52,7 @@ docker exec -it luvora-app python scripts/seed.py
 docker exec -it luvora-app python scripts/create_admin.py
 ```
 
-## 6. Operations & Logs
+## 6. Operations & Logs (All Inside This Folder, No `sudo -u`)
 
 ```bash
 # Check status
@@ -60,24 +60,25 @@ sudo systemctl status luvora-ai ollama
 ./HEALTHCHECK.sh
 
 # Tail logs
-tail -f /opt/luvora-ai/data/logs/app.log
-tail -f /opt/luvora-ai/data/logs/bot.log
+tail -f ./data/logs/app.log
+tail -f ./data/logs/bot.log
 
-# Restart services
-sudo systemctl restart luvora-ai
+# Create admin & verify deployment (no sudo!)
+.venv/bin/python scripts/create_admin.py
+.venv/bin/python scripts/verify_deploy.py
+python3 scripts/bootstrap_bot.py
 
 # Update from GitHub
-sudo ./UPDATE.sh
+./UPDATE.sh
 
-# Manual backup & restore
-sudo -u luvora ./BACKUP.sh
-sudo ./RESTORE.sh /opt/luvora-ai/backups/luvora-backup-TIMESTAMP.tar.gz
+# Manual backup & restore (no sudo!)
+./BACKUP.sh
+./RESTORE.sh ./backups/luvora-backup-TIMESTAMP.tar.gz
 ```
 
 ## 7. Run Automated Tests
 
 ```bash
-cd /opt/luvora-ai
 .venv/bin/pytest -v
 ```
 

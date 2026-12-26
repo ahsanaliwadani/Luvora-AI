@@ -1793,7 +1793,7 @@ app.get('/api/admin/telegram/commands-manifest', requireAdmin, (_req, res) => {
     token_configured: tokenConfigured,
     telegram_mode: settingsMap.telegram_mode || 'polling',
     public_base_url: settingsMap.public_base_url || '',
-    one_click_command: 'unzip -o luvora-ai.zip && cd luvora-ai && chmod +x ONE_CLICK_SETUP.sh && sudo ./ONE_CLICK_SETUP.sh --yes',
+    one_click_command: 'git clone https://github.com/ahsanaliwadani/Luvora-AI.git && cd Luvora-AI/luvora-ai && chmod +x *.sh && sudo ./ONE_CLICK_SETUP.sh',
   });
 });
 

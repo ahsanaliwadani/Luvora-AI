@@ -13,7 +13,7 @@
 
 ## Operator Checklist
 
-- Set `chmod 600 /opt/luvora-ai/.env`.
+- Set `chmod 600 ./.env` (done automatically by `INSTALL.sh`).
 - Run Nginx + Certbot HTTPS before switching `TELEGRAM_MODE="webhook"` and `ADMIN_COOKIE_SECURE="true"`.
 - Never commit `.env`, `.db`, `backups/`, SSH keys, or TLS private keys to Git.
 - Rotate `SECRET_KEY` and `WEBHOOK_SECRET_TOKEN` if exposure is suspected.

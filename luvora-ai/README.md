@@ -13,26 +13,33 @@ Self-hosted, multi-character Telegram AI companion platform engineered for low-r
 - **Admin Console**: Standalone dark purple/blue HTML/CSS/JS dashboard served directly by FastAPI (zero Node.js overhead on the VPS).
 - **Future-ready**: Schema includes `whatsapp_accounts` for future WhatsApp linking without rebuilding the AI engine.
 
-## Quick Start (Oracle Cloud Ubuntu 24.04 ARM64)
+## Quick Start (Single Folder — No `/opt`, No Extra User)
+
+Everything stays inside the cloned `luvora-ai` folder owned by your normal Linux user, so you do **not** need `sudo` for daily scripts, admin creation, verification, or backups:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/Luvora-AI.git
+git clone https://github.com/ahsanaliwadani/Luvora-AI.git
 cd Luvora-AI/luvora-ai
 chmod +x *.sh
-sudo ./INSTALL.sh
+sudo ./ONE_CLICK_SETUP.sh
 ```
 
-After installation:
+*(Note: `sudo` is only needed once if you want `INSTALL.sh` to install apt packages, Ollama, systemd, Nginx, and firewall rules. If those are already installed, run `./ONE_CLICK_SETUP.sh` without `sudo`.)*
+
+After setup (run directly with **no `sudo`**):
 
 ```bash
 # 1. Create your administrator account securely
-sudo -u luvora /opt/luvora-ai/.venv/bin/python /opt/luvora-ai/scripts/create_admin.py
+.venv/bin/python scripts/create_admin.py
 
-# 2. Optional: issue HTTPS certificate if you configured a domain
+# 2. Verify database, config, and Ollama connectivity
+.venv/bin/python scripts/verify_deploy.py
+
+# 3. Optional: re-sync all 14 Telegram commands & menu button anytime
+python3 scripts/bootstrap_bot.py
+
+# 4. Optional: issue HTTPS certificate if you configured a domain
 sudo certbot --nginx -d bot.yourdomain.com
-
-# 3. Verify database, config, and Ollama connectivity
-sudo -u luvora /opt/luvora-ai/.venv/bin/python /opt/luvora-ai/scripts/verify_deploy.py
 ```
 
 ## Hardware Budget (1 OCPU / 6 GB RAM)

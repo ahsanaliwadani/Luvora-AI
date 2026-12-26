@@ -5,22 +5,22 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=luvora
-Group=luvora
-WorkingDirectory=/opt/luvora-ai
-EnvironmentFile=/opt/luvora-ai/.env
-ExecStart=/opt/luvora-ai/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+User=__APP_USER__
+Group=__APP_GROUP__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
+ExecStart=__APP_DIR__/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=always
 RestartSec=5
 MemoryMax=1200M
-StandardOutput=append:/opt/luvora-ai/data/logs/app.log
-StandardError=append:/opt/luvora-ai/data/logs/app.err.log
+StandardOutput=append:__APP_DIR__/data/logs/app.log
+StandardError=append:__APP_DIR__/data/logs/app.err.log
 
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/luvora-ai/data /opt/luvora-ai/backups
+ReadWritePaths=__APP_DIR__/data __APP_DIR__/backups
 
 [Install]
 WantedBy=multi-user.target
