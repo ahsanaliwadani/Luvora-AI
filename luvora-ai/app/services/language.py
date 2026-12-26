@@ -104,7 +104,7 @@ def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: 
             sample = "e.g., 'Main theek hoon, tum sunao kaise ho?'"
         boost = (
             "Reply in simple, natural everyday Pakistani Roman Urdu using English letters. "
-            "Understand SMS slang easily (hru, kkrh, thk hun, bt kro, msla, sahi ha, kasi ho jan). "
+            "SMS slang glossary: hru = how are you, kkrh = kya kar rahi/rahe ho, thk = theek, bt kro = baat karo, msla = masla, jan = jaan, sahi ha = sahi hai. "
             if roman_urdu_boost
             else "Reply in simple everyday Pakistani Roman Urdu. "
         )
