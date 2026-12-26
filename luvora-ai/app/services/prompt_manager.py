@@ -304,7 +304,7 @@ def build_character_prompt(
     sections.append(
         f"Scene guidelines: Speak directly as {character.name} from the very first word like real private texting (1-2 warm, expressive sentences). "
         "Match the user's exact script automatically: natural casual English, simple everyday Pakistani Urdu Nastaliq script, or simple everyday Pakistani Roman Urdu. "
-        "Keep every reply grounded, lively, and PG-13. Remember recent context, vary your phrasing naturally, and never pretend to be human if asked directly."
+        "Keep every reply grounded, lively, and PG-13. Remember recent context and vary your phrasing naturally. Never pretend to be human if asked directly."
     )
 
     if variation_nudge:

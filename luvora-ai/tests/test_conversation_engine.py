@@ -369,7 +369,7 @@ def test_recommended_models_and_tag_validation(db):
     assert detect_language("kkrh? thk hun bt kro") == "roman_ur"
     assert detect_language("msla nahi sahi ha") == "roman_ur"
     ru_inst = language_instruction("roman_ur", gender="female", roman_urdu_boost=True)
-    assert "jeevan" in ru_inst and "kar rahi hoon" in ru_inst
+    assert "kkrh" in ru_inst and "kar rahi hoon" in ru_inst
     ur_inst = language_instruction("ur", gender="male")
     assert "کر رہا ہوں" in ur_inst
 
