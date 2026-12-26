@@ -980,16 +980,19 @@ async def build_support_ai_reply(
             messages.append({"role": item["role"], "content": str(item["content"])[:260]})
     messages.append({"role": "user", "content": user_message[:500]})
 
-    # Prefer configured support AI model (defaults to lightweight qwen2.5:1.5b-instruct-q4_K_M)
+    from app.services.cloud_ai_router import cloud_ai_router
+
+    # Use Tier 2 Groq fast model (llama-3.1-8b-instant) when Groq Cloud is active; keep local override only for Ollama-only mode
     preferred_model = str(sup_cfg.get("model_override") or billing_cfg.get("support_ai_model") or "qwen2.5:1.5b-instruct-q4_K_M").strip()
-    model_override = preferred_model if preferred_model else None
+    model_override = preferred_model if (preferred_model and (cloud_ai_router.mode == "ollama_only" or not cloud_ai_router.has_keys)) else None
 
     try:
         res = await ai_engine.generate_chat(
             messages,
             model_override=model_override,
             max_tokens_override=120,
-            temperature_override=0.35,
+            temperature_override=0.4,
+            tier="support",
         )
     except Exception as exc:
         logger.warning("Support AI inference error: %s", exc)

@@ -275,7 +275,14 @@ class OllamaAIEngine:
             return False, [], err
 
     async def check_health(self) -> dict[str, Any]:
-        reachable, models, error = await self.list_installed_models(use_cache=False)
+        from app.services.cloud_ai_router import cloud_ai_router
+
+        groq_status = cloud_ai_router.get_status()
+        ollama_disabled = groq_status["mode"] == "groq_only"
+        if ollama_disabled:
+            reachable, models, error = False, [], None
+        else:
+            reachable, models, error = await self.list_installed_models(use_cache=False)
         resources = self.get_system_resources()
         primary_available = self.primary_model in models
         fallback_available = self.fallback_model in models
@@ -283,15 +290,21 @@ class OllamaAIEngine:
         avg_latency = (
             round(self._total_latency_ms / self._total_succeeded, 1) if self._total_succeeded > 0 else None
         )
+        if groq_status["mode"] != "ollama_only" and groq_status["key_count"] > 0:
+            active_model = f"groq/{groq_status['last_model_used'] or groq_status['primary_model']}"
+        elif ollama_disabled:
+            active_model = f"groq/{groq_status['primary_model']}"
 
         return {
             "ollama_reachable": reachable,
+            "ollama_disabled": ollama_disabled,
             "ollama_host": self.settings.ollama_host,
             "primary_model": self.primary_model,
             "primary_available": primary_available,
             "fallback_model": self.fallback_model,
             "fallback_available": fallback_available,
             "active_model": active_model,
+            "groq": groq_status,
             "installed_models": models,
             "queue_waiting": self._waiting,
             "active_requests": self._active,
@@ -403,9 +416,68 @@ class OllamaAIEngine:
         temperature_override: float | None = None,
         repeat_penalty_override: float | None = None,
         model_override: str | None = None,
+        tier: str = "companion",
     ) -> InferenceResult:
+        from app.services.cloud_ai_router import cloud_ai_router
+
         start = time.monotonic()
         self._total_requests += 1
+
+        # Tier 1 & Tier 2: 5-Key Groq Cloud Waterfall (llama-3.3-70b-versatile -> llama-3.1-8b-instant)
+        fell_back_from_groq = False
+        if cloud_ai_router.mode in {"groq_first", "groq_only"} and cloud_ai_router.has_keys:
+            groq_temp = float(temperature_override) if temperature_override is not None else 0.6
+            groq_max_tok = max(int(max_tokens_override or 110), 110) if tier == "companion" else max(int(max_tokens_override or 120), 110)
+            groq_res = await cloud_ai_router.generate_chat(
+                messages,
+                tier=tier,
+                temperature=groq_temp,
+                top_p=0.9,
+                max_tokens=groq_max_tok,
+            )
+            if groq_res.ok and groq_res.content.strip():
+                self._record_success(groq_res.latency_ms)
+                return InferenceResult(
+                    ok=True,
+                    content=groq_res.content,
+                    model_used=groq_res.model_used,
+                    latency_ms=groq_res.latency_ms,
+                )
+            if cloud_ai_router.mode == "groq_only":
+                err_code = groq_res.error_code or "groq_failed"
+                self._record_failure(err_code)
+                if err_code == "groq_rate_limited":
+                    wait_s = cloud_ai_router.min_cooldown_remaining_seconds()
+                    friendly_msg = (
+                        f"I'm getting a lot of messages right now — give me about {wait_s} seconds and send that again!"
+                        if wait_s > 0
+                        else "I'm getting a lot of messages right now — give me just a few seconds and try again!"
+                    )
+                else:
+                    friendly_msg = (
+                        "I took a quick pause to catch my breath — please send your message again in a few seconds!"
+                    )
+                return InferenceResult(
+                    ok=False,
+                    content="",
+                    model_used="",
+                    latency_ms=groq_res.latency_ms,
+                    error_code=err_code,
+                    error_message=friendly_msg,
+                )
+            fell_back_from_groq = True
+            cloud_ai_router.total_ollama_fallbacks += 1
+            logger.info("Groq waterfall exhausted (%s); falling back to local Ollama 1.5B safety net.", groq_res.error_code)
+        elif cloud_ai_router.mode == "groq_only" and not cloud_ai_router.has_keys:
+            self._record_failure("no_groq_keys")
+            return InferenceResult(
+                ok=False,
+                content="",
+                model_used="",
+                latency_ms=int((time.monotonic() - start) * 1000),
+                error_code="no_groq_keys",
+                error_message="Cloud AI is not configured yet. Please add your GROQ_API_KEYS in Admin Panel → AI & System.",
+            )
 
         if self.circuit_state == "open":
             remaining = max(1, int(self._circuit_open_until - time.monotonic()))
@@ -480,6 +552,13 @@ class OllamaAIEngine:
                     error_message="No local AI model is installed on the server.",
                 )
 
+            # Tier 3 offline safety net enforces fast 1.5B (num_ctx=512, max_tokens=50)
+            if fell_back_from_groq and "qwen2.5:1.5b-instruct-q4_K_M" in installed:
+                model_name = "qwen2.5:1.5b-instruct-q4_K_M"
+
+            effective_ctx = 512 if fell_back_from_groq else self.num_ctx
+            effective_max_tokens = 50 if fell_back_from_groq else (max_tokens_override or self.max_tokens)
+
             strict_messages = [
                 {"role": str(m.get("role")), "content": str(m.get("content") or "").strip()}
                 for m in messages
@@ -499,8 +578,8 @@ class OllamaAIEngine:
                     "top_k": 36,
                     "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.15,
                     "num_batch": 256,
-                    "num_predict": max_tokens_override or self.max_tokens,
-                    "num_ctx": self.num_ctx,
+                    "num_predict": effective_max_tokens,
+                    "num_ctx": effective_ctx,
                     "num_thread": self._effective_threads(),
                     "stop": [
                         "\nUser:",

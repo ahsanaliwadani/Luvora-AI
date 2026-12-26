@@ -2567,16 +2567,43 @@
       clearInterval(pullPollTimer);
       pullPollTimer = null;
     }
-    const [d, cat, cfg, backups] = await Promise.all([
+    const [d, cat, cfg, backups, groq, wa] = await Promise.all([
       api("/api/admin/ai/settings"),
       api("/api/admin/ai/catalog"),
       api("/api/admin/settings"),
       api("/api/admin/backups"),
+      api("/api/admin/ai/groq").catch(() => ({
+        mode: "groq_only",
+        source: "none",
+        key_count: 0,
+        masked_keys: [],
+        masked_textarea: "",
+        primary_model: "llama-3.3-70b-versatile",
+        fast_model: "llama-3.1-8b-instant",
+        active_tier: "tier_1_70b",
+        last_model_used: "",
+        last_latency_ms: 0,
+        active_cooldowns: 0,
+        metrics: { total_succeeded: 0, total_failed: 0, total_429: 0, total_ollama_fallbacks: 0 },
+      })),
+      api("/api/admin/whatsapp/status").catch(() => null),
     ]);
     const h = d.health;
     const installed = h.installed_models || [];
     const recommended = cat.recommended || [];
     const pullState = cat.pull_status || {};
+    const g = groq || {};
+    const gMetrics = g.metrics || {};
+    const groqOnly = g.mode === "groq_only";
+    const groqTierLabel = g.active_tier === "tier_1_70b"
+      ? "llama-3.3-70b"
+      : (g.active_tier === "tier_2_8b" ? "llama-3.1-8b" : (groqOnly ? "llama-3.3-70b" : "Ollama Local"));
+    const groqActive = g.mode !== "ollama_only";
+    const activeModelDisplay = groqActive
+      ? `groq/${g.last_model_used || g.primary_model || "llama-3.3-70b-versatile"}`
+      : (h.active_model || d.primary_model || "None");
+    const waConnected = Boolean(wa && wa.reachable && String(wa.status || "").toUpperCase() === "WORKING");
+    const waStatusLabel = wa ? (wa.status || (wa.reachable ? "ONLINE" : "OFFLINE")) : "Unavailable";
 
     const renderPullBanner = (ps) => {
       if (!ps || (!ps.active && ps.status !== "completed" && ps.status !== "failed")) return "";
@@ -2600,19 +2627,19 @@
     els.tabContent.innerHTML = `
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">Ollama Status</div>
-          <div class="kpi-value ${h.ollama_reachable ? "status-ok" : "status-err"}">${h.ollama_reachable ? "Online" : "Offline"}</div>
-          <div class="kpi-sub mono truncate">${escapeHtml(h.ollama_host)}</div>
+          <div class="kpi-label">${groqActive ? "Groq Cloud Engine" : "Ollama Status"}</div>
+          <div class="kpi-value ${groqActive ? (Number(g.key_count || 0) > 0 ? "status-ok" : "status-warn") : (h.ollama_reachable ? "status-ok" : "status-err")}">${groqActive ? `${Number(g.key_count || 0)} Keys` : (h.ollama_reachable ? "Online" : "Offline")}</div>
+          <div class="kpi-sub mono truncate">${groqActive ? `${escapeHtml(g.mode === "groq_only" ? "Cloud Only" : "Cloud First")} · ${Number(g.last_latency_ms || 0)} ms` : escapeHtml(h.ollama_host)}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Active Model</div>
-          <div class="kpi-value" style="font-size:17px;margin-top:10px;" title="${escapeHtml(h.active_model)}">${escapeHtml((h.active_model || "None").split(":")[1] || h.active_model || "None")}</div>
-          <div class="kpi-sub mono truncate">${escapeHtml(h.active_model || d.primary_model)}</div>
+          <div class="kpi-value" style="font-size:16px;margin-top:10px;" title="${escapeHtml(activeModelDisplay)}">${escapeHtml(activeModelDisplay.replace("groq/", "").split(":")[0])}</div>
+          <div class="kpi-sub mono truncate">${escapeHtml(activeModelDisplay)}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Completed / Failed</div>
-          <div class="kpi-value">${h.metrics.total_succeeded} <span class="muted" style="font-size:16px;">/ ${h.metrics.total_failed}</span></div>
-          <div class="kpi-sub">${h.metrics.last_error_code ? `Last: ${escapeHtml(h.metrics.last_error_code)}` : "Running smoothly"}</div>
+          <div class="kpi-label">WhatsApp Bridge</div>
+          <div class="kpi-value ${waConnected ? "status-ok" : (wa && wa.reachable ? "status-warn" : "status-err")}" style="font-size:17px;margin-top:8px;">${escapeHtml(waStatusLabel)}</div>
+          <div class="kpi-sub mono truncate">${wa ? `${escapeHtml(wa.engine || "BAILEYS")} · ${Number(wa.linked_users || 0)} linked` : "Status unavailable"}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">RAM Available</div>
@@ -2624,51 +2651,97 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>One-Click Speed Profiles (Auto-Tuned)</h3>
-            <div class="card-sub">Context, tokens, and temperature are pre-configured automatically — pick the speed vs. depth profile you want.</div>
+            <h3>Groq Cloud Engine (Multi-Key Round-Robin)</h3>
+            <div class="card-sub">Paste your free Groq API keys (one per line) for sub-second replies across Alina, Ryan, Support Bot, and WhatsApp with automatic 429 failover.</div>
           </div>
-          <button id="ai-warmup-btn" class="btn secondary small-btn" type="button">Warm Up Active Model</button>
+          <div class="row-actions">
+            <span class="mono small ${Number(g.key_count || 0) > 0 ? "status-ok" : "status-warn"}">${Number(g.key_count || 0)} Loaded · ${escapeHtml(groqTierLabel)}</span>
+            <button id="groq-test-btn" class="btn secondary small-btn" type="button">Test All Keys</button>
+          </div>
         </div>
-        <div class="preset-grid">
-          ${AI_PRESETS.map((p, idx) => `
-            <button type="button" class="preset-btn ${d.primary_model === p.model ? "active" : ""}" data-preset="${idx}">
-              <div class="preset-title">${escapeHtml(p.label)}</div>
-              <div class="preset-meta">${escapeHtml(p.model)}</div>
-              <div class="muted small">${escapeHtml(p.desc)}</div>
-            </button>
-          `).join("")}
+        <div class="kpi-grid" style="margin-bottom:14px;">
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Total Loaded Keys</div>
+            <div class="kpi-value" style="font-size:20px;">${Number(g.key_count || 0)}</div>
+            <div class="kpi-sub mono">Source: ${escapeHtml(g.source || "none")}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Active Tier</div>
+            <div class="kpi-value" style="font-size:16px;margin-top:6px;">${escapeHtml(groqTierLabel)}</div>
+            <div class="kpi-sub mono">${Number(g.active_cooldowns || 0)} cooldown(s)</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Last Latency</div>
+            <div class="kpi-value" style="font-size:20px;">${Number(g.last_latency_ms || 0)} <span class="muted" style="font-size:13px;">ms</span></div>
+            <div class="kpi-sub mono">${g.last_model_used ? escapeHtml(g.last_model_used) : "Waiting for call"}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Cloud / 429 / Fallback</div>
+            <div class="kpi-value" style="font-size:18px;">${Number(gMetrics.total_succeeded || 0)} <span class="muted" style="font-size:13px;">/ ${Number(gMetrics.total_429 || 0)} / ${Number(gMetrics.total_ollama_fallbacks || 0)}</span></div>
+            <div class="kpi-sub mono">${g.last_error_code ? `Last: ${escapeHtml(g.last_error_code)}` : "Healthy"}</div>
+          </div>
         </div>
-        <details class="details-box" style="margin-top:14px;">
-          <summary>Manual Model Override (optional — defaults already optimized)</summary>
-          <form id="ai-form" class="form-stack">
-            <div class="form-grid-2">
-              <label class="field"><span>Primary Model</span>
-                <select id="primary-model-select" name="primary_model_select">
-                  ${Array.from(new Set([d.primary_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.primary_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
-                  <option value="__custom__">Custom tag…</option>
-                </select>
-                <div id="primary-custom-wrap" class="custom-model-wrap hidden">
-                  <input id="primary-model-custom" type="text" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" value="${escapeHtml(d.primary_model)}" />
-                </div>
-              </label>
-              <label class="field"><span>Fallback Model</span>
-                <select id="fallback-model-select" name="fallback_model_select">
-                  ${Array.from(new Set([d.fallback_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.fallback_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
-                  <option value="__custom__">Custom tag…</option>
-                </select>
-                <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
-                  <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:1.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
-                </div>
-              </label>
-            </div>
-            <div class="form-grid-3">
-              <label class="field"><span>Creativity (Temp)</span><div class="input-affix"><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /><span class="input-affix-tag">temp</span></div></label>
-              <label class="field"><span>Max Tokens</span><div class="input-affix"><input type="number" min="64" max="512" name="max_tokens" value="${d.max_tokens}" /><span class="input-affix-tag">tok</span></div></label>
-              <label class="field"><span>Context Window</span><div class="input-affix"><input type="number" min="512" max="4096" name="num_ctx" value="${d.num_ctx}" /><span class="input-affix-tag">ctx</span></div></label>
-            </div>
-            <div><button type="submit" class="btn primary small-btn">Apply Custom Override</button></div>
-          </form>
-        </details>
+        <form id="groq-form" class="form-stack">
+          <div class="form-grid-3">
+            <label class="field"><span>AI Mode</span>
+              <select id="groq-mode-select" name="mode">
+                <option value="groq_only" ${g.mode === "groq_only" ? "selected" : ""}>Groq Cloud Only (Recommended — Zero Local RAM)</option>
+                <option value="groq_first" ${g.mode === "groq_first" ? "selected" : ""}>Groq Cloud First (Local Ollama Fallback)</option>
+                <option value="ollama_only" ${g.mode === "ollama_only" ? "selected" : ""}>Local Ollama Only (Legacy)</option>
+              </select>
+            </label>
+            <label class="field"><span>Tier 1 Model (Companions)</span>
+              <input id="groq-primary-model" name="primary_model" type="text" value="${escapeHtml(g.primary_model || "llama-3.3-70b-versatile")}" placeholder="llama-3.3-70b-versatile" required />
+            </label>
+            <label class="field"><span>Tier 2 Model (Fast / Support)</span>
+              <input id="groq-fast-model" name="fast_model" type="text" value="${escapeHtml(g.fast_model || "llama-3.1-8b-instant")}" placeholder="llama-3.1-8b-instant" required />
+            </label>
+          </div>
+          <label class="field">
+            <span>Groq API Keys (one per line — stored keys stay masked as <span class="mono">gsk_****abcd</span> and are preserved on save)</span>
+            <textarea id="groq-keys-input" name="api_keys_text" rows="5" class="mono" spellcheck="false" autocomplete="off" placeholder="gsk_key_1&#10;gsk_key_2&#10;gsk_key_3&#10;gsk_key_4&#10;gsk_key_5">${escapeHtml(g.masked_textarea || "")}</textarea>
+          </label>
+          <div class="row-actions">
+            <button id="groq-save-btn" type="submit" class="btn primary small-btn">Save Groq Settings</button>
+            <button id="groq-clear-btn" type="button" class="btn ghost small-btn">Clear Stored Keys</button>
+          </div>
+        </form>
+        <div id="groq-test-results" style="margin-top:12px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>WhatsApp Bridge (ARM64 Native Baileys)</h3>
+            <div class="card-sub">Lightweight Node.js bridge managed by PM2 · Powered directly by the 5-Key Groq Cloud Engine (&lt;1s replies).</div>
+          </div>
+          <div class="row-actions">
+            <span class="mono small ${waConnected ? "status-ok" : "status-warn"}">${escapeHtml(waStatusLabel)}</span>
+            <button id="open-bots-wa-btn" type="button" class="btn secondary small-btn">Manage Bots &amp; QR</button>
+          </div>
+        </div>
+        <div class="kpi-grid" style="margin-bottom:0;">
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Session</div>
+            <div class="kpi-value" style="font-size:16px;margin-top:6px;">${escapeHtml((wa && wa.session) || "default")}</div>
+            <div class="kpi-sub mono">${escapeHtml((wa && wa.engine) || "BAILEYS")}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Connected Account</div>
+            <div class="kpi-value" style="font-size:15px;margin-top:6px;" title="${escapeHtml((wa && wa.me_id) || "")}">${escapeHtml((wa && wa.me_name) || (waConnected ? "Connected" : "Not paired"))}</div>
+            <div class="kpi-sub mono truncate">${escapeHtml((wa && wa.me_id) || "Open Bots & QR to pair")}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Linked Users</div>
+            <div class="kpi-value" style="font-size:20px;">${Number((wa && wa.linked_users) || 0)}</div>
+            <div class="kpi-sub mono">${wa && wa.enabled ? "Channel Enabled" : "Check WHATSAPP_ENABLED"}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label">Local Ollama</div>
+            <div class="kpi-value muted" style="font-size:16px;margin-top:6px;">${groqOnly ? "Disabled" : (h.ollama_reachable ? "Online" : "Offline")}</div>
+            <div class="kpi-sub mono">${groqOnly ? "0 MB RAM reserved" : "Fallback enabled"}</div>
+          </div>
+        </div>
       </div>
 
       <div class="split-2">
@@ -2759,41 +2832,198 @@
       </div>
 
       <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Local Model Library</h3>
-            <div class="card-sub">Install or switch local Ollama models right from the console.</div>
-          </div>
-          <form id="custom-pull-form" class="inline-select-row">
-            <input id="custom-pull-tag" type="text" style="width:230px;" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" required />
-            <button type="submit" class="btn secondary small-btn">Pull Tag</button>
-          </form>
-        </div>
-        <div id="pull-banner-wrap">${renderPullBanner(pullState)}</div>
-        <div class="model-catalog-grid">
-          ${recommended.map((m) => `
-            <div class="model-card">
+        <details class="details-box" ${groqOnly ? "" : "open"}>
+          <summary style="cursor:pointer;font-weight:600;">Legacy Local Ollama Models &amp; Speed Profiles ${groqOnly ? "(Disabled — Groq Cloud Only Active)" : "(Fallback Active)"}</summary>
+          <div style="margin-top:14px;">
+            <div class="card-head" style="padding-left:0;padding-right:0;">
               <div>
-                <div class="model-card-head">
-                  <div class="model-card-title">${escapeHtml(m.label)}</div>
-                  <span class="small mono ${m.installed ? "status-ok" : "muted"}">${m.installed ? "Installed" : escapeHtml(m.speed)}</span>
+                <h3>One-Click Speed Profiles (Local Ollama)</h3>
+                <div class="card-sub">Only used if you switch AI Mode back to Groq First or Local Ollama Only.</div>
+              </div>
+              <button id="ai-warmup-btn" class="btn secondary small-btn" type="button">Warm Up Active Model</button>
+            </div>
+            <div class="preset-grid">
+              ${AI_PRESETS.map((p, idx) => `
+                <button type="button" class="preset-btn ${d.primary_model === p.model ? "active" : ""}" data-preset="${idx}">
+                  <div class="preset-title">${escapeHtml(p.label)}</div>
+                  <div class="preset-meta">${escapeHtml(p.model)}</div>
+                  <div class="muted small">${escapeHtml(p.desc)}</div>
+                </button>
+              `).join("")}
+            </div>
+            <details class="details-box" style="margin-top:14px;">
+              <summary>Manual Ollama Model Override</summary>
+              <form id="ai-form" class="form-stack">
+                <div class="form-grid-2">
+                  <label class="field"><span>Primary Model</span>
+                    <select id="primary-model-select" name="primary_model_select">
+                      ${Array.from(new Set([d.primary_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.primary_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
+                      <option value="__custom__">Custom tag…</option>
+                    </select>
+                    <div id="primary-custom-wrap" class="custom-model-wrap hidden">
+                      <input id="primary-model-custom" type="text" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" value="${escapeHtml(d.primary_model)}" />
+                    </div>
+                  </label>
+                  <label class="field"><span>Fallback Model</span>
+                    <select id="fallback-model-select" name="fallback_model_select">
+                      ${Array.from(new Set([d.fallback_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.fallback_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : ""}</option>`).join("")}
+                      <option value="__custom__">Custom tag…</option>
+                    </select>
+                    <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
+                      <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:1.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
+                    </div>
+                  </label>
                 </div>
-                <div class="model-card-tag">${escapeHtml(m.tag)}</div>
-                <p class="muted small" style="margin:6px 0 0;">${escapeHtml(m.strength)}</p>
+                <div class="form-grid-3">
+                  <label class="field"><span>Creativity (Temp)</span><div class="input-affix"><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /><span class="input-affix-tag">temp</span></div></label>
+                  <label class="field"><span>Max Tokens</span><div class="input-affix"><input type="number" min="64" max="512" name="max_tokens" value="${d.max_tokens}" /><span class="input-affix-tag">tok</span></div></label>
+                  <label class="field"><span>Context Window</span><div class="input-affix"><input type="number" min="512" max="4096" name="num_ctx" value="${d.num_ctx}" /><span class="input-affix-tag">ctx</span></div></label>
+                </div>
+                <div><button type="submit" class="btn primary small-btn">Apply Custom Override</button></div>
+              </form>
+            </details>
+            <div class="card-head" style="padding-left:0;padding-right:0;margin-top:16px;">
+              <div>
+                <h3>Local Model Library</h3>
+                <div class="card-sub">Optional local Ollama models (removed by <span class="mono">scripts/cleanup_local_models.sh</span>).</div>
               </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
-                <span class="mono small muted">${escapeHtml(m.ram)}</span>
-                ${m.installed
-                  ? `<div class="row-actions">
-                       <button type="button" class="btn secondary small-btn" data-use-model="${escapeHtml(m.tag)}">Activate</button>
-                       <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m.tag)}">Warm</button>
-                     </div>`
-                  : `<button type="button" class="btn primary small-btn" data-pull-model="${escapeHtml(m.tag)}">Install</button>`}
-              </div>
-            </div>`).join("")}
-        </div>
+              <form id="custom-pull-form" class="inline-select-row">
+                <input id="custom-pull-tag" type="text" style="width:230px;" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" required />
+                <button type="submit" class="btn secondary small-btn">Pull Tag</button>
+              </form>
+            </div>
+            <div id="pull-banner-wrap">${renderPullBanner(pullState)}</div>
+            <div class="model-catalog-grid">
+              ${recommended.map((m) => `
+                <div class="model-card">
+                  <div>
+                    <div class="model-card-head">
+                      <div class="model-card-title">${escapeHtml(m.label)}</div>
+                      <span class="small mono ${m.installed ? "status-ok" : "muted"}">${m.installed ? "Installed" : escapeHtml(m.speed)}</span>
+                    </div>
+                    <div class="model-card-tag">${escapeHtml(m.tag)}</div>
+                    <p class="muted small" style="margin:6px 0 0;">${escapeHtml(m.strength)}</p>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
+                    <span class="mono small muted">${escapeHtml(m.ram)}</span>
+                    ${m.installed
+                      ? `<div class="row-actions">
+                           <button type="button" class="btn secondary small-btn" data-use-model="${escapeHtml(m.tag)}">Activate</button>
+                           <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m.tag)}">Warm</button>
+                         </div>`
+                      : `<button type="button" class="btn primary small-btn" data-pull-model="${escapeHtml(m.tag)}">Install</button>`}
+                  </div>
+                </div>`).join("")}
+            </div>
+          </div>
+        </details>
       </div>
     `;
+
+    const openBotsWaBtn = document.getElementById("open-bots-wa-btn");
+    if (openBotsWaBtn) {
+      openBotsWaBtn.addEventListener("click", () => {
+        const navBtn = document.querySelector('.nav-item[data-tab="bots"]');
+        if (navBtn) navBtn.click();
+      });
+    }
+
+    document.getElementById("groq-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("groq-save-btn");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        const res = await api("/api/admin/ai/groq", {
+          method: "PUT",
+          body: JSON.stringify({
+            mode: document.getElementById("groq-mode-select").value,
+            primary_model: document.getElementById("groq-primary-model").value.trim(),
+            fast_model: document.getElementById("groq-fast-model").value.trim(),
+            api_keys_text: document.getElementById("groq-keys-input").value,
+          }),
+        });
+        const count = (res.groq && res.groq.key_count) || 0;
+        toast(`Saved Groq settings (${count} key(s) loaded).`, "ok");
+        renderAI();
+      } catch (err) {
+        toast(err.message, "err");
+        btn.disabled = false;
+        btn.textContent = "Save Groq Settings";
+      }
+    });
+
+    document.getElementById("groq-clear-btn").addEventListener("click", async () => {
+      try {
+        await api("/api/admin/ai/groq", {
+          method: "PUT",
+          body: JSON.stringify({
+            mode: document.getElementById("groq-mode-select").value,
+            primary_model: document.getElementById("groq-primary-model").value.trim(),
+            fast_model: document.getElementById("groq-fast-model").value.trim(),
+            clear_keys: true,
+          }),
+        });
+        toast("Cleared stored Groq keys.", "ok");
+        renderAI();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("groq-test-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const out = document.getElementById("groq-test-results");
+      btn.disabled = true;
+      btn.textContent = "Testing...";
+      out.innerHTML = `<div class="muted small">Testing Groq API keys in parallel...</div>`;
+      try {
+        const res = await api("/api/admin/ai/groq/test", {
+          method: "POST",
+          body: JSON.stringify({
+            api_keys_text: document.getElementById("groq-keys-input").value,
+          }),
+        });
+        const rows = res.results || [];
+        if (!rows.length) {
+          out.innerHTML = `<div class="alert warn">No Groq API keys entered or stored yet.</div>`;
+        } else {
+          const statusLabel = (s) => {
+            if (s === "valid") return `<span class="status-ok mono">Valid</span>`;
+            if (s === "rate_limited") return `<span class="status-warn mono">Rate-Limited</span>`;
+            if (s === "invalid") return `<span class="status-err mono">Invalid</span>`;
+            return `<span class="status-err mono">Error</span>`;
+          };
+          out.innerHTML = `
+            <div class="small muted" style="margin-bottom:6px;">
+              Tested ${Number(res.total || 0)} key(s): <strong class="status-ok">${Number(res.valid || 0)} valid</strong>,
+              <strong class="status-warn">${Number(res.rate_limited || 0)} rate-limited</strong>,
+              <strong class="status-err">${Number(res.invalid || 0)} invalid</strong>.
+            </div>
+            <div class="table-wrap" style="margin:0;padding:0;">
+              <table>
+                <thead><tr><th>#</th><th>Key</th><th>Status</th><th class="num">Latency</th><th>Detail</th></tr></thead>
+                <tbody>
+                  ${rows.map((r) => `
+                    <tr>
+                      <td class="mono small">${Number(r.index || 0)}</td>
+                      <td class="mono small">${escapeHtml(r.masked || "****")}</td>
+                      <td>${statusLabel(r.status)}</td>
+                      <td class="num mono small">${Number(r.latency_ms || 0)} ms</td>
+                      <td class="muted small">${escapeHtml(r.detail || "")}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Test All Keys";
+      }
+    });
 
     const startPullPolling = () => {
       if (pullPollTimer) return;
@@ -2873,7 +3103,7 @@
       const out = document.getElementById("tc-result");
       btn.disabled = true;
       btn.textContent = "Thinking...";
-      out.innerHTML = `<div class="muted small">Running inference on local model...</div>`;
+      out.innerHTML = `<div class="muted small">Generating reply...</div>`;
       try {
         const res = await api("/api/admin/ai/test-chat", {
           method: "POST",

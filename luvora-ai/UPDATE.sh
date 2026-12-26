@@ -14,8 +14,8 @@ run_as_app_user() {
 }
 
 echo "=== Luvora AI Update (${APP_DIR}) ==="
-if [[ -x "${APP_DIR}/BACKUP.sh" ]]; then
-  run_as_app_user "${APP_DIR}/BACKUP.sh"
+if [[ -f "${APP_DIR}/BACKUP.sh" ]]; then
+  run_as_app_user bash "${APP_DIR}/BACKUP.sh"
 fi
 
 if [[ -d "${APP_DIR}/.git" ]]; then
@@ -40,12 +40,13 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-a
 fi
 
 if command -v pm2 >/dev/null 2>&1; then
-  if run_as_app_user pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-    run_as_app_user pm2 restart luvora-whatsapp --update-env || true
-  elif [[ "${EUID}" -eq 0 ]] && pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-    pm2 restart luvora-whatsapp --update-env || true
-  elif [[ "${EUID}" -ne 0 ]] && sudo -n pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-    sudo pm2 restart luvora-whatsapp --update-env || true
+  if run_as_app_user pm2 list 2>/dev/null | grep -q "luvora-"; then
+    run_as_app_user pm2 restart all --update-env || true
+  fi
+  if [[ "${EUID}" -eq 0 ]]; then
+    pm2 restart all --update-env || true
+  elif sudo -n pm2 list 2>/dev/null | grep -q "luvora-"; then
+    sudo pm2 restart all --update-env || true
   fi
 fi
 
@@ -59,7 +60,7 @@ for i in $(seq 1 20); do
   sleep 1
 done
 
-if "${APP_DIR}/HEALTHCHECK.sh"; then
+if bash "${APP_DIR}/HEALTHCHECK.sh"; then
   echo "Update complete."
 else
   echo "=== Recent luvora-ai logs ==="

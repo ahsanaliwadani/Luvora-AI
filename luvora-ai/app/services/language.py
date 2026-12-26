@@ -90,6 +90,7 @@ def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: 
         return (
             "Reply naturally in simple, everyday Pakistani Urdu Nastaliq script (اردو نستعلیق). "
             f"{gender_ur}"
+            "Do NOT use formal Hindi/Sanskrit words (jeevan, samay, dhyan, dukh, watan, nihal) or poetic filler. "
             "Keep your tone warm, friendly, and conversational in 1-2 short sentences."
         )
     if code == "roman_ur":
@@ -108,7 +109,11 @@ def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: 
             if roman_urdu_boost
             else "Reply in simple everyday Pakistani Roman Urdu. "
         )
-        return f"{boost}{grammar}Keep replies short (1-2 warm texting sentences, {sample})."
+        return (
+            f"{boost}{grammar}"
+            "Strictly avoid formal Hindi/Sanskrit words (jeevan, samay, dhyan, dukh, watan, nihal) or robotic AI disclaimers. "
+            f"Keep replies short (1-2 warm texting sentences, {sample})."
+        )
     return (
         "Reply in natural, casual conversational English. "
         "Keep it short (1-2 sentences max), warm, expressive, and human."

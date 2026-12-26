@@ -11,6 +11,7 @@ _INVISIBLE_CHARS_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufef
 
 # Patterns that must never appear in logs, outputs, or automatic memory
 _BOT_TOKEN_RE = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b")
+_GROQ_KEY_RE = re.compile(r"\bgsk_[A-Za-z0-9_-]{12,}\b")
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]{16,}", re.IGNORECASE)
 _SECRET_KV_RE = re.compile(
     r"(password|secret|token|api[_-]?key|authorization)\s*[:=]\s*['\"]?[^\s'\"]{6,}['\"]?",
@@ -66,10 +67,11 @@ def strip_invisible_chars(text: str) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """Scrub bot tokens, bearer tokens, and secret assignments from log strings."""
+    """Scrub bot tokens, Groq API keys, bearer tokens, and secret assignments from log strings."""
     if not text:
         return ""
     cleaned = _BOT_TOKEN_RE.sub("[REDACTED_BOT_TOKEN]", text)
+    cleaned = _GROQ_KEY_RE.sub("[REDACTED_GROQ_KEY]", cleaned)
     cleaned = _BEARER_RE.sub(r"\1[REDACTED_TOKEN]", cleaned)
     cleaned = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", cleaned)
     return cleaned

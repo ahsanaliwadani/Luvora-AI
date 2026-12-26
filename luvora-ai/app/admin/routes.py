@@ -43,6 +43,13 @@ from app.schemas.api import (
 from app.security.audit import write_audit_log
 from app.security.hashing import hash_password
 from app.services.ai_engine import RECOMMENDED_MODELS, ai_engine, validate_model_tag
+from app.services.cloud_ai_router import (
+    DEFAULT_FAST_MODEL,
+    DEFAULT_PRIMARY_MODEL,
+    VALID_AI_MODES,
+    cloud_ai_router,
+    merge_submitted_keys,
+)
 from app.services.bot_registry import (
     ALL_BOT_KEYS,
     BOT_SPECS,
@@ -741,17 +748,151 @@ async def update_ai_settings(
     return {"status": "updated", "health": await ai_engine.check_health()}
 
 
+@router.get("/ai/groq")
+async def get_groq_settings(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Return Groq Cloud multi-key router status with strictly masked API keys."""
+    return cloud_ai_router.get_status()
+
+
+@router.put("/ai/groq")
+async def update_groq_settings(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Save Groq Cloud mode, models, and API keys (preserving unchanged masked entries)."""
+    admin, session = auth
+    verify_csrf(request, session)
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    raw_mode = body.get("mode")
+    mode = str(raw_mode).strip() if raw_mode is not None else cloud_ai_router.mode
+    if mode not in VALID_AI_MODES:
+        raise HTTPException(status_code=400, detail=f"Invalid AI mode. Choose one of: {', '.join(VALID_AI_MODES)}.")
+
+    try:
+        primary_model = validate_model_tag(str(body.get("primary_model") or cloud_ai_router.primary_model or DEFAULT_PRIMARY_MODEL))
+        fast_model = validate_model_tag(str(body.get("fast_model") or cloud_ai_router.fast_model or DEFAULT_FAST_MODEL))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    timeout_seconds = cloud_ai_router.timeout_seconds
+    if body.get("timeout_seconds") is not None:
+        try:
+            timeout_seconds = max(2.0, min(30.0, float(body["timeout_seconds"])))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="timeout_seconds must be a number.") from exc
+
+    clear_keys = bool(body.get("clear_keys", False))
+    existing_keys = cloud_ai_router.get_raw_keys_copy()
+    if clear_keys:
+        final_keys: list[str] = []
+    elif "api_keys_text" in body and body.get("api_keys_text") is not None:
+        final_keys = merge_submitted_keys(str(body.get("api_keys_text")), existing_keys, clear_keys=False)
+    else:
+        final_keys = existing_keys
+
+    setting = db.get(SystemSetting, "groq_cloud")
+    if not setting:
+        setting = SystemSetting(
+            key="groq_cloud",
+            category="ai",
+            description="Groq Cloud multi-key AI router configuration",
+        )
+        db.add(setting)
+    setting.value_json = json.dumps(
+        {
+            "mode": mode,
+            "api_keys": final_keys,
+            "primary_model": primary_model,
+            "fast_model": fast_model,
+            "timeout_seconds": timeout_seconds,
+        }
+    )
+
+    cloud_ai_router.configure(
+        keys=final_keys,
+        mode=mode,
+        primary_model=primary_model,
+        fast_model=fast_model,
+        timeout_seconds=timeout_seconds,
+        source="db" if final_keys else "none",
+    )
+    write_audit_log(
+        db,
+        action="ai.groq_updated",
+        actor_id=admin.id,
+        target_type="system_settings",
+        target_id="groq_cloud",
+        details={
+            "mode": mode,
+            "key_count": len(final_keys),
+            "primary_model": primary_model,
+            "fast_model": fast_model,
+            "cleared": clear_keys,
+        },
+    )
+    db.commit()
+    return {"status": "updated", "groq": cloud_ai_router.get_status()}
+
+
+@router.post("/ai/groq/test")
+async def test_groq_keys(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Test all configured (or submitted) Groq API keys in parallel and report per-key health."""
+    _admin, session = auth
+    verify_csrf(request, session)
+    keys_to_test = cloud_ai_router.get_raw_keys_copy()
+    try:
+        raw_body = await request.body()
+        if raw_body.strip():
+            body = json.loads(raw_body)
+            if isinstance(body, dict) and body.get("api_keys_text") is not None:
+                keys_to_test = merge_submitted_keys(str(body.get("api_keys_text")), keys_to_test, clear_keys=False)
+    except Exception:
+        pass
+
+    if not keys_to_test:
+        return {"results": [], "total": 0, "valid": 0, "rate_limited": 0, "invalid": 0}
+
+    results = await cloud_ai_router.test_all_keys(keys_to_test)
+    valid = sum(1 for r in results if r.get("status") == "valid")
+    rate_limited = sum(1 for r in results if r.get("status") == "rate_limited")
+    invalid = sum(1 for r in results if r.get("status") == "invalid")
+    return {
+        "results": results,
+        "total": len(results),
+        "valid": valid,
+        "rate_limited": rate_limited,
+        "invalid": invalid,
+    }
+
+
 @router.get("/ai/catalog")
 async def admin_ai_catalog(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
 ) -> dict[str, Any]:
-    reachable, installed, error = await ai_engine.list_installed_models(use_cache=False)
+    ollama_disabled = cloud_ai_router.mode == "groq_only"
+    if ollama_disabled:
+        reachable, installed, error = False, [], None
+    else:
+        reachable, installed, error = await ai_engine.list_installed_models(use_cache=False)
     items = [
         {**item, "installed": item["tag"] in installed}
         for item in RECOMMENDED_MODELS
     ]
     return {
         "ollama_reachable": reachable,
+        "ollama_disabled": ollama_disabled,
         "installed_models": installed,
         "recommended": items,
         "pull_status": ai_engine.get_pull_status(),

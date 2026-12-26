@@ -59,7 +59,14 @@ class Settings(BaseSettings):
     support_contact: str = "@luvora_support"
     admin_telegram_ids: str = ""  # comma-separated numeric Telegram chat IDs for payment approvals & /human alerts
 
-    # Local AI Engine (Ollama) — tuned for fast 3-5s responses on 1 OCPU / 6GB RAM
+    # Cloud AI Engine (Groq 5-Key Round-Robin + Dual-Model Waterfall)
+    ai_provider_mode: Literal["groq_first", "groq_only", "ollama_only"] = "groq_only"
+    groq_api_keys: str = ""  # comma- or newline-separated gsk_... keys
+    groq_primary_model: str = "llama-3.3-70b-versatile"
+    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_timeout_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+
+    # Local AI Engine (Ollama) — offline fallback & local-only runtime
     ollama_host: str = "http://127.0.0.1:11434"
     ollama_primary_model: str = "qwen2.5:1.5b-instruct-q4_K_M"
     ollama_fallback_model: str = "qwen2.5:3b-instruct-q4_K_M"

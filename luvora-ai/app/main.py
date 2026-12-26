@@ -48,6 +48,7 @@ async def lifespan(app: FastAPI):
 
     import asyncio
     from app.services.ai_engine import ai_engine
+    from app.services.cloud_ai_router import cloud_ai_router
 
     # Initialize schema, idempotent defaults & restore persisted AI runtime locks
     init_db()
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI):
         seed_default_characters(db)
         ensure_initial_admin(db)
         ai_engine.load_runtime_settings_from_db(db)
+        cloud_ai_router.load_from_db(db)
 
     bg_tasks: list[asyncio.Task] = []
 
@@ -83,8 +85,17 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("Failed initializing Telegram bot '%s': %s", bot_key, redact_secrets(str(exc)))
 
-    # Warm up the active local AI model in the background so boot stays instant
-    bg_tasks.append(asyncio.create_task(ai_engine.warmup()))
+    # Warm up local Ollama only when explicitly enabled (never in groq_only mode)
+    if cloud_ai_router.mode == "ollama_only" or (cloud_ai_router.mode == "groq_first" and not cloud_ai_router.has_keys):
+        bg_tasks.append(asyncio.create_task(ai_engine.warmup()))
+    else:
+        logger.info(
+            "Groq Cloud active (mode=%s, keys=%d, tier1=%s, tier2=%s; local Ollama skipped)",
+            cloud_ai_router.mode,
+            cloud_ai_router.key_count,
+            cloud_ai_router.primary_model,
+            cloud_ai_router.fast_model,
+        )
 
     # Start subscription expiry reminders (24h warning) & auto-downgrade loop
     from app.services.scheduler_service import subscription_scheduler_loop
