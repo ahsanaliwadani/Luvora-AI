@@ -21,31 +21,31 @@ logger = logging.getLogger(__name__)
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 VALID_AI_MODES = ("groq_first", "groq_only", "ollama_only")
-DEFAULT_PRIMARY_MODEL = "openai/gpt-oss-120b"
-DEFAULT_FAST_MODEL = "openai/gpt-oss-20b"
+DEFAULT_PRIMARY_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_FAST_MODEL = "openai/gpt-oss-120b"
 
 _DEPRECATED_MODEL_REPLACEMENTS: dict[str, str] = {
-    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile": "qwen/qwen3.8-27b",
     "llama-3.1-8b-instant": "openai/gpt-oss-20b",
-    "llama3-70b-8192": "openai/gpt-oss-120b",
+    "llama3-70b-8192": "qwen/qwen3.8-27b",
     "llama3-8b-8192": "openai/gpt-oss-20b",
     "llama-3.2-90b-vision-preview": "meta-llama/llama-4-maverick-17b-128e-instruct",
     "llama-3.2-11b-vision-preview": "meta-llama/llama-4-scout-17b-16e-instruct",
 }
 
 _PREFERRED_PRIMARY_ORDER: tuple[str, ...] = (
+    "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
-    "qwen/qwen3-32b",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
     "openai/gpt-oss-20b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
 )
 
 _PREFERRED_FAST_ORDER: tuple[str, ...] = (
-    "openai/gpt-oss-20b",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "qwen/qwen3-32b",
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
 )
 
 _NON_CHAT_MODEL_RE = re.compile(

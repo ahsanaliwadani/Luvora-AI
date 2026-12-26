@@ -2693,10 +2693,10 @@
               </select>
             </label>
             <label class="field"><span>Tier 1 Model (Companions)</span>
-              <input id="groq-primary-model" name="primary_model" type="text" value="${escapeHtml(g.primary_model || "openai/gpt-oss-120b")}" placeholder="openai/gpt-oss-120b" required />
+              <input id="groq-primary-model" name="primary_model" type="text" value="${escapeHtml(g.primary_model || "qwen/qwen3.8-27b")}" placeholder="qwen/qwen3.8-27b" required />
             </label>
             <label class="field"><span>Tier 2 Model (Fast / Support)</span>
-              <input id="groq-fast-model" name="fast_model" type="text" value="${escapeHtml(g.fast_model || "openai/gpt-oss-20b")}" placeholder="openai/gpt-oss-20b" required />
+              <input id="groq-fast-model" name="fast_model" type="text" value="${escapeHtml(g.fast_model || "openai/gpt-oss-120b")}" placeholder="openai/gpt-oss-120b" required />
             </label>
           </div>
           <label class="field">

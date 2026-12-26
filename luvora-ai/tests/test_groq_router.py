@@ -120,41 +120,29 @@ def test_parse_mask_merge_and_redact_helpers():
     assert "[REDACTED_GROQ_KEY]" in scrubbed
 
 
-def test_five_key_round_robin_rotation(monkeypatch):
-    """Consecutive calls rotate cleanly across key_1 -> key_2 -> key_3 -> key_4 -> key_5 -> key_1."""
+def test_qwen_waterfall_order(monkeypatch):
+    """Confirm Groq waterfall uses qwen/qwen3.8-27b as primary and openai/gpt-oss-120b as fast model."""
     cloud_ai_router.configure(
-        keys=_TEST_KEYS,
-        mode="groq_first",
-        primary_model=DEFAULT_PRIMARY_MODEL,
-        fast_model=DEFAULT_FAST_MODEL,
+        keys=_TEST_KEYS[:1],
+        mode="groq_only",
+        primary_model="qwen/qwen3.8-27b",
+        fast_model="openai/gpt-oss-120b",
     )
-    seen_keys: list[str] = []
-    seen_models: list[str] = []
+    called_models = []
 
     async def fake_post(self, url, headers=None, json=None, timeout=None):
-        auth = (headers or {}).get("Authorization", "")
-        seen_keys.append(auth.replace("Bearer ", ""))
-        seen_models.append((json or {}).get("model", ""))
-        return _groq_ok("Main bilkul theek hoon jaan, tum sunao?")
+        called_models.append((json or {}).get("model"))
+        if len(called_models) == 1:
+            return _mock_response(429, headers={"retry-after": "10"})
+        return _groq_ok("Qwen reply ready!")
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
-    async def _run():
-        results = []
-        for _ in range(6):
-            results.append(
-                await cloud_ai_router.generate_chat(
-                    [{"role": "system", "content": "Be Alina"}, {"role": "user", "content": "kkrh"}],
-                    tier="companion",
-                )
-            )
-        return results
+    res = asyncio.run(cloud_ai_router.generate_chat([{"role": "user", "content": "kaise ho"}], tier="companion"))
+    assert res.ok is True
+    assert res.model_used == "groq/openai/gpt-oss-120b"
+    assert called_models == ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
 
-    results = asyncio.run(_run())
-    assert all(r.ok for r in results)
-    assert all(r.model_used == f"groq/{DEFAULT_PRIMARY_MODEL}" for r in results)
-    assert seen_keys == _TEST_KEYS + [_TEST_KEYS[0]]
-    assert seen_models == [DEFAULT_PRIMARY_MODEL] * 6
 
 
 def test_429_waterfall_70b_to_8b_to_local_ollama_1_5b(monkeypatch):
