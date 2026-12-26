@@ -20,23 +20,25 @@ BOT_META = {
     "alina": {
         "display_name": "Alina",
         "webhook_path": "/api/telegram/webhook/alina",
-        "short_description": "Alina on Luvora AI — Friendly, warm, cheerful AI companion (EN / Urdu / Roman Urdu).",
+        "short_description": "Alina — Luvora AI's warm, cheerful female AI companion. Chats naturally in English, Urdu & Roman Urdu.",
         "description": (
-            "Hey, I'm Alina on Luvora AI!\n\n"
-            "I'm your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
-            "I remember our own conversations privately and speak English, Urdu, and Roman Urdu.\n\n"
-            "Note: Ryan has his own separate Luvora AI bot with completely independent memory."
+            "Hey, I'm Alina on Luvora AI 💕\n\n"
+            "Your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
+            "I remember our own moments privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
+            "Tap Start to say hi — use /vibe to set our mood, /story for our backstory, and /menu anytime!\n"
+            "(My memories stay completely private and separate from Ryan's bot.)"
         ),
     },
     "ryan": {
         "display_name": "Ryan",
         "webhook_path": "/api/telegram/webhook/ryan",
-        "short_description": "Ryan on Luvora AI — Friendly, confident, humorous & supportive AI companion (EN / Urdu / Roman Urdu).",
+        "short_description": "Ryan — Luvora AI's confident, funny & thoughtful male AI companion (English, Urdu & Roman Urdu).",
         "description": (
-            "Hey, I'm Ryan on Luvora AI.\n\n"
-            "I'm a friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
-            "I remember our own conversations privately and chat in English, Urdu, and Roman Urdu.\n\n"
-            "Note: Alina has her own separate Luvora AI bot with completely independent memory."
+            "Hey, I'm Ryan on Luvora AI ✨\n\n"
+            "Your friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
+            "I remember our own conversations privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
+            "Tap Start to talk — use /vibe to switch our mood, /story for a custom backstory, and /menu anytime!\n"
+            "(My memories stay completely private and separate from Alina's bot.)"
         ),
     },
     "default": {
@@ -52,13 +54,14 @@ BOT_META = {
 }
 
 BOT_COMMANDS = [
-    {"command": "menu", "description": "Quick menu"},
+    {"command": "menu", "description": "Quick interactive menu"},
+    {"command": "vibe", "description": "Switch Romantic / Playful / Deep vibe"},
+    {"command": "story", "description": "Set our custom backstory"},
     {"command": "characters", "description": "Companion info or switch"},
-    {"command": "vibe", "description": "Relationship vibe"},
-    {"command": "story", "description": "Custom backstory"},
-    {"command": "profile", "description": "Your profile & quota"},
-    {"command": "memory", "description": "Saved notes"},
-    {"command": "settings", "description": "Speed, tone & language"},
+    {"command": "profile", "description": "Bond meter, stats & quota"},
+    {"command": "memory", "description": "View or clear saved memories"},
+    {"command": "language", "description": "English / Urdu / Roman Urdu"},
+    {"command": "settings", "description": "Reply length & preferences"},
     {"command": "reset", "description": "Start a fresh chat"},
     {"command": "help", "description": "Quick guide"},
 ]

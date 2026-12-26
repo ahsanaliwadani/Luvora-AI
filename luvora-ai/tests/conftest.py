@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +21,8 @@ os.environ["SECRET_KEY"] = "test-secret-key-for-unit-tests-only-1234567890"
 os.environ["WEBHOOK_SECRET_TOKEN"] = "test-webhook-secret-token"
 os.environ["SYNC_DATABASE_URL"] = f"sqlite:///{_TMP_DIR}/test.db"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DIR}/test.db"
+os.environ["ALINA_BOT_TOKEN"] = ""
+os.environ["RYAN_BOT_TOKEN"] = ""
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["ADMIN_COOKIE_SECURE"] = "false"
 os.environ["UPLOAD_DIR"] = f"{_TMP_DIR}/uploads"

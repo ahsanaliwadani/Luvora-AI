@@ -47,13 +47,14 @@ BOT_SHORT_DESCRIPTION = BOT_SPECS["default"]["short_description"]
 BOT_DESCRIPTION = BOT_SPECS["default"]["description"]
 
 BOT_COMMANDS = [
-    BotCommand("menu", "Quick menu"),
+    BotCommand("menu", "Quick interactive menu"),
+    BotCommand("vibe", "Switch Romantic / Playful / Deep vibe"),
+    BotCommand("story", "Set our custom backstory"),
     BotCommand("characters", "Companion info or switch"),
-    BotCommand("vibe", "Relationship vibe"),
-    BotCommand("story", "Custom backstory"),
-    BotCommand("profile", "Your profile & quota"),
-    BotCommand("memory", "Saved notes"),
-    BotCommand("settings", "Speed, tone & language"),
+    BotCommand("profile", "Bond meter, stats & quota"),
+    BotCommand("memory", "View or clear saved memories"),
+    BotCommand("language", "English / Urdu / Roman Urdu"),
+    BotCommand("settings", "Reply length & preferences"),
     BotCommand("reset", "Start a fresh chat"),
     BotCommand("help", "Quick guide"),
 ]

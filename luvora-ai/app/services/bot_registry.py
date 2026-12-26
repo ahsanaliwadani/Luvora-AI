@@ -24,12 +24,13 @@ BOT_SPECS: dict[str, dict[str, str]] = {
         "default_character_slug": "alina",
         "gender": "female",
         "peer_name": "Ryan",
-        "short_description": "Alina on Luvora AI — Friendly, warm, cheerful AI companion (EN / Urdu / Roman Urdu).",
+        "short_description": "Alina — Luvora AI's warm, cheerful female AI companion. Chats naturally in English, Urdu & Roman Urdu.",
         "description": (
-            "Hey, I'm Alina on Luvora AI!\n\n"
-            "I'm your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
-            "I remember our own conversations privately and speak English, Urdu, and Roman Urdu.\n\n"
-            "Note: Ryan has his own separate Luvora AI bot with completely independent memory."
+            "Hey, I'm Alina on Luvora AI 💕\n\n"
+            "Your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
+            "I remember our own moments privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
+            "Tap Start to say hi — use /vibe to set our mood, /story for our backstory, and /menu anytime!\n"
+            "(My memories stay completely private and separate from Ryan's bot.)"
         ),
     },
     "ryan": {
@@ -38,12 +39,13 @@ BOT_SPECS: dict[str, dict[str, str]] = {
         "default_character_slug": "ryan",
         "gender": "male",
         "peer_name": "Alina",
-        "short_description": "Ryan on Luvora AI — Friendly, confident, humorous & supportive AI companion (EN / Urdu / Roman Urdu).",
+        "short_description": "Ryan — Luvora AI's confident, funny & thoughtful male AI companion (English, Urdu & Roman Urdu).",
         "description": (
-            "Hey, I'm Ryan on Luvora AI.\n\n"
-            "I'm a friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
-            "I remember our own conversations privately and chat in English, Urdu, and Roman Urdu.\n\n"
-            "Note: Alina has her own separate Luvora AI bot with completely independent memory."
+            "Hey, I'm Ryan on Luvora AI ✨\n\n"
+            "Your friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
+            "I remember our own conversations privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
+            "Tap Start to talk — use /vibe to switch our mood, /story for a custom backstory, and /menu anytime!\n"
+            "(My memories stay completely private and separate from Alina's bot.)"
         ),
     },
     "default": {
