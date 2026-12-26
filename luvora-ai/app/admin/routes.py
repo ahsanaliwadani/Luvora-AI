@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -832,6 +833,8 @@ async def update_groq_settings(
         timeout_seconds=timeout_seconds,
         source="db" if final_keys else "none",
     )
+    cloud_ai_router._last_db_json = setting.value_json
+    cloud_ai_router._last_db_sync_ts = time.monotonic()
     write_audit_log(
         db,
         action="ai.groq_updated",

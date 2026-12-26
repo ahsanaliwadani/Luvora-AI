@@ -277,6 +277,7 @@ class OllamaAIEngine:
     async def check_health(self) -> dict[str, Any]:
         from app.services.cloud_ai_router import cloud_ai_router
 
+        cloud_ai_router.sync_from_db_if_stale()
         groq_status = cloud_ai_router.get_status()
         ollama_disabled = groq_status["mode"] == "groq_only"
         if ollama_disabled:
@@ -420,10 +421,11 @@ class OllamaAIEngine:
     ) -> InferenceResult:
         from app.services.cloud_ai_router import cloud_ai_router
 
+        cloud_ai_router.sync_from_db_if_stale()
         start = time.monotonic()
         self._total_requests += 1
 
-        # Tier 1 & Tier 2: 5-Key Groq Cloud Waterfall (llama-3.3-70b-versatile -> llama-3.1-8b-instant)
+        # Tier 1 & Tier 2: 5-Key Groq Cloud Waterfall (openai/gpt-oss-120b -> openai/gpt-oss-20b)
         fell_back_from_groq = False
         if cloud_ai_router.mode in {"groq_first", "groq_only"} and cloud_ai_router.has_keys:
             groq_temp = float(temperature_override) if temperature_override is not None else 0.6

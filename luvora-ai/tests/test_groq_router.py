@@ -47,6 +47,10 @@ def _reset_groq_router():
     cloud_ai_router._http_client = None
     cloud_ai_router._cooldowns.clear()
     cloud_ai_router._rr_index = 0
+    cloud_ai_router._live_models_cache = []
+    cloud_ai_router._live_models_cache_ts = 0.0
+    cloud_ai_router._last_db_json = None
+    cloud_ai_router._last_db_sync_ts = 0.0
     cloud_ai_router.last_latency_ms = 0
     cloud_ai_router.last_model_used = ""
     cloud_ai_router.last_tier = ""
@@ -506,5 +510,42 @@ def test_404_deprecated_model_auto_discovers_live_models(monkeypatch):
     assert chat_res.ok is True
     assert "set chal raha hai" in chat_res.content
     assert chat_res.model_used == "groq/meta-llama/llama-4-scout-17b-16e-instruct" or chat_res.model_used == "groq/openai/gpt-oss-20b"
+
+
+def test_cross_process_polling_sync_loads_keys_from_db(db, monkeypatch):
+    """Simulate separate Telegram polling process with 0 keys in RAM auto-loading keys saved to SQLite by Admin Panel."""
+    # Admin Panel saves keys into SQLite while polling worker starts with 0 keys in RAM
+    db.merge(
+        SystemSetting(
+            key="groq_cloud",
+            category="ai",
+            value_json=json.dumps(
+                {
+                    "mode": "groq_only",
+                    "api_keys": _TEST_KEYS,
+                    "primary_model": DEFAULT_PRIMARY_MODEL,
+                    "fast_model": DEFAULT_FAST_MODEL,
+                    "timeout_seconds": 8.0,
+                }
+            ),
+        )
+    )
+    db.commit()
+
+    cloud_ai_router.configure(keys=[], mode="groq_only", source="none")
+    cloud_ai_router._last_db_json = None
+    cloud_ai_router._last_db_sync_ts = 0.0
+    assert cloud_ai_router.has_keys is False
+
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
+        return _groq_ok("Haan jaan, ab bilkul instant reply aa raha ha!")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    res = asyncio.run(ai_engine.generate_chat([{"role": "user", "content": "hi"}]))
+    assert res.ok is True
+    assert cloud_ai_router.key_count == 5
+    assert "instant reply aa raha ha" in res.content
+
 
 

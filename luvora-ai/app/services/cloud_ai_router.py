@@ -220,6 +220,8 @@ class GroqCloudRouter:
         self._http_client: httpx.AsyncClient | None = None
         self._live_models_cache: list[str] = []
         self._live_models_cache_ts: float = 0.0
+        self._last_db_json: str | None = None
+        self._last_db_sync_ts: float = 0.0
 
         self.mode: ProviderMode = settings.ai_provider_mode if settings.ai_provider_mode in VALID_AI_MODES else "groq_only"
         self.primary_model: str = normalize_groq_model(settings.groq_primary_model, fallback=DEFAULT_PRIMARY_MODEL)
@@ -327,7 +329,29 @@ class GroqCloudRouter:
             timeout_seconds=float(stored.get("timeout_seconds") or settings.groq_timeout_seconds),
             source=final_source,
         )
+        self._last_db_json = row.value_json
+        self._last_db_sync_ts = time.monotonic()
         return True
+
+    def sync_from_db_if_stale(self, *, force: bool = False) -> bool:
+        """Reload groq_cloud config from SQLite when another worker (e.g. Admin Panel) updated it."""
+        now = time.monotonic()
+        if not force and self._keys and (now - self._last_db_sync_ts) < 5.0:
+            return False
+        self._last_db_sync_ts = now
+        try:
+            from app.database import session_scope
+            from app.models.admin import SystemSetting
+
+            with session_scope() as db:
+                row = db.get(SystemSetting, "groq_cloud")
+                if not row or not row.value_json:
+                    return False
+                if row.value_json == self._last_db_json:
+                    return False
+                return self.load_from_db(db)
+        except Exception:
+            return False
 
     def _is_on_cooldown(self, key: str, model: str, now: float) -> bool:
         kh = _key_hash(key)

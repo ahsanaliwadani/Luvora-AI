@@ -982,7 +982,8 @@ async def build_support_ai_reply(
 
     from app.services.cloud_ai_router import cloud_ai_router
 
-    # Use Tier 2 Groq fast model (llama-3.1-8b-instant) when Groq Cloud is active; keep local override only for Ollama-only mode
+    cloud_ai_router.sync_from_db_if_stale()
+    # Use Tier 2 Groq fast model (openai/gpt-oss-20b) when Groq Cloud is active; keep local override only for Ollama-only mode
     preferred_model = str(sup_cfg.get("model_override") or billing_cfg.get("support_ai_model") or "qwen2.5:1.5b-instruct-q4_K_M").strip()
     model_override = preferred_model if (preferred_model and (cloud_ai_router.mode == "ollama_only" or not cloud_ai_router.has_keys)) else None
 
