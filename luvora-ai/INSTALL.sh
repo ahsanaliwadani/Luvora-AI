@@ -99,7 +99,22 @@ Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_KEEP_ALIVE=10m"
 EOF
   systemctl daemon-reload
-  systemctl enable --now ollama
+  systemctl enable ollama
+  systemctl restart ollama
+  echo "       Waiting for Ollama API on 127.0.0.1:11434..."
+  OLLAMA_READY=0
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+      OLLAMA_READY=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "${OLLAMA_READY}" -eq 1 ]]; then
+    echo "       Ollama API is ready."
+  else
+    echo "WARNING: Ollama did not respond within 30s; check 'sudo systemctl status ollama'."
+  fi
 else
   echo "[8/13] Skipping Ollama service setup (not running as root)."
 fi
@@ -107,8 +122,8 @@ fi
 # 9. Pull primary & fallback quantized models
 echo "[9/13] Pulling quantized models (this may take several minutes)..."
 if command -v ollama >/dev/null 2>&1; then
-  ollama pull "${PRIMARY_MODEL}" || echo "WARNING: Could not pull ${PRIMARY_MODEL}."
-  ollama pull "${FALLBACK_MODEL}" || echo "WARNING: Could not pull ${FALLBACK_MODEL}."
+  OLLAMA_HOST="http://127.0.0.1:11434" ollama pull "${PRIMARY_MODEL}" || echo "WARNING: Could not pull ${PRIMARY_MODEL}."
+  OLLAMA_HOST="http://127.0.0.1:11434" ollama pull "${FALLBACK_MODEL}" || echo "WARNING: Could not pull ${FALLBACK_MODEL}."
 else
   echo "WARNING: Ollama CLI not found yet; install it and run ollama pull manually."
 fi
@@ -132,12 +147,22 @@ else
       echo ""
     fi
     if [[ -z "${DOMAIN}" ]]; then
-      read -r -p "Public HTTPS domain (e.g. bot.example.com, leave blank for polling mode): " DOMAIN
+      read -e -r -p "Public HTTPS domain (e.g. fx.ahsanali.bond, leave blank for polling mode): " DOMAIN
     fi
   fi
 
   TG_TOKEN="$(printf '%s' "${TG_TOKEN}" | tr -d '\r\n"')"
-  DOMAIN="$(printf '%s' "${DOMAIN}" | tr -d '\r\n"' | sed 's|^https\?://||' | sed 's|/.*$||')"
+  # Strip ANSI escape codes, http(s):// prefix, paths, and whitespace safely
+  DOMAIN="$(python3 - "${DOMAIN}" <<'PYEOF'
+import re, sys
+raw = sys.argv[1] if len(sys.argv) > 1 else ""
+raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw)
+raw = re.sub(r"^https?://", "", raw.strip(), flags=re.IGNORECASE)
+raw = raw.split("/", 1)[0].split("?", 1)[0].strip()
+raw = re.sub(r"[^A-Za-z0-9.\-]", "", raw)
+print(raw.lower())
+PYEOF
+)"
 
   python3 - "${ENV_FILE}" "${SECRET_KEY}" "${WEBHOOK_SECRET}" "${PRIMARY_MODEL}" "${FALLBACK_MODEL}" "${TG_TOKEN}" "${DOMAIN}" <<'PYEOF'
 import sys, pathlib
@@ -187,7 +212,7 @@ fi
 
 # 11. Initialize database & run migrations + seed
 echo "[11/13] Running database migrations and seeding defaults..."
-run_as_app_user bash -c "cd '${APP_DIR}' && .venv/bin/alembic upgrade head && .venv/bin/python scripts/seed.py"
+run_as_app_user bash -c "cd '${APP_DIR}' && PYTHONPATH='${APP_DIR}' .venv/bin/alembic upgrade head && PYTHONPATH='${APP_DIR}' .venv/bin/python scripts/seed.py"
 
 # 12. Install systemd & logrotate units pointing directly to THIS folder
 if [[ "${EUID}" -eq 0 ]]; then
