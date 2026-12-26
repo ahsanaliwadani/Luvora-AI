@@ -324,8 +324,25 @@ async def cmd_support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
 
 
+async def _keep_typing_loop(bot, chat_id: int, stop_event: "asyncio.Event") -> None:
+    """Refresh Telegram's 5-second typing indicator every 4s until generation finishes."""
+    import asyncio as _asyncio
+
+    while not stop_event.is_set():
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        except Exception:
+            pass
+        try:
+            await _asyncio.wait_for(stop_event.wait(), timeout=4.0)
+        except _asyncio.TimeoutError:
+            continue
+
+
 async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_message or not update.effective_user:
+    import asyncio as _asyncio
+
+    if not update.effective_message or not update.effective_user or not update.effective_chat:
         return
     text = (update.effective_message.text or "").strip()
     if not text:
@@ -344,17 +361,188 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         await shortcuts[text](update, context)
         return
 
-    try:
-        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
-    except Exception:
-        pass
-
-    with session_scope() as db:
-        user, _ = _register_from_update(db, update)
-        turn = await handle_user_message(db, user=user, text=text)
+    from app.services.ai_engine import ai_engine
+    from app.services.conversation_service import _mode_max_tokens, _safety_refusal
+    from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+    from app.services.language import detect_language
+    from app.services.memory_service import extract_and_store_memories, maybe_create_summary
+    from app.services.prompt_manager import build_character_prompt, estimate_tokens
+    from app.services.usage_service import record_usage
+    from app.models.conversation import ConversationSummary, Message
+    from sqlalchemy import select
+    from datetime import datetime, timezone
 
     settings = get_settings()
-    chunks = split_telegram_message(turn.reply_text, limit=min(settings.telegram_max_message_length, 4000))
+    cleaned_text = safe_truncate(text, 2000)
+
+    # Phase 1: Short SQLite transaction — validate quota, safety, and build compact prompt
+    stop_typing = _asyncio.Event()
+    typing_task = _asyncio.create_task(_keep_typing_loop(context.bot, update.effective_chat.id, stop_typing))
+
+    assembled_messages = None
+    max_tokens_override = None
+    early_reply = None
+    conv_id = ""
+    user_id = ""
+    char_id = ""
+    char_name = "Luvora AI"
+    detected_lang = "en"
+
+    try:
+        with session_scope() as db:
+            user, _ = _register_from_update(db, update)
+            user_id = user.id
+
+            if user.status in {"blocked", "suspended", "deleted"}:
+                early_reply = "Your account is currently restricted from sending messages. Use /support for assistance."
+            else:
+                character = get_active_character_for_user(db, user)
+                if not character:
+                    early_reply = "No characters are currently enabled. Please try again later."
+                else:
+                    char_id = character.id
+                    char_name = character.name
+                    plan, _ = get_active_plan_for_user(db, user.id)
+                    if character.tier == "premium" and not plan.allow_premium_characters:
+                        early_reply = f"{character.name} requires a Premium plan. Use /characters to pick a free character."
+                    else:
+                        within_quota, used_today, daily_limit, _ = check_daily_quota(db, user.id)
+                        if not within_quota:
+                            early_reply = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit})."
+                        else:
+                            detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
+                            from app.services.conversation_service import get_or_create_conversation
+
+                            conv = get_or_create_conversation(db, user_id=user.id, character_id=character.id)
+                            conv.detected_language = detected_lang
+                            conv.updated_at = datetime.now(timezone.utc)
+                            user.last_active_at = datetime.now(timezone.utc)
+                            conv_id = conv.id
+
+                            if detect_prompt_exfiltration(cleaned_text):
+                                early_reply = _safety_refusal("exfiltration", character.name)
+                            else:
+                                unsafe_kind = detect_unsafe_request(cleaned_text)
+                                if unsafe_kind:
+                                    conv.is_flagged = True
+                                    conv.flag_reason = f"Safety guardrail: {unsafe_kind}"
+                                    early_reply = _safety_refusal(unsafe_kind, character.name)
+                                else:
+                                    user_msg = Message(
+                                        conversation_id=conv.id,
+                                        user_id=user.id,
+                                        character_id=character.id,
+                                        role="user",
+                                        content=cleaned_text,
+                                        language=detected_lang,
+                                        token_estimate=estimate_tokens(cleaned_text),
+                                    )
+                                    db.add(user_msg)
+                                    conv.message_count += 1
+                                    db.flush()
+
+                                    if settings.memory_auto_extract and user.memory_enabled:
+                                        extract_and_store_memories(
+                                            db,
+                                            user=user,
+                                            character_id=character.id,
+                                            user_text=cleaned_text,
+                                            max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
+                                        )
+
+                                    context_limit = min(plan.context_message_limit, settings.context_max_messages, 6)
+                                    recent_messages = list(
+                                        db.scalars(
+                                            select(Message)
+                                            .where(Message.conversation_id == conv.id, Message.id != user_msg.id)
+                                            .order_by(Message.created_at.desc())
+                                            .limit(context_limit)
+                                        ).all()
+                                    )
+                                    recent_messages.reverse()
+                                    latest_summary = db.scalar(
+                                        select(ConversationSummary)
+                                        .where(ConversationSummary.conversation_id == conv.id)
+                                        .order_by(ConversationSummary.created_at.desc())
+                                        .limit(1)
+                                    )
+                                    memories = (
+                                        list_user_memories(db, user_id=user.id, character_id=character.id, limit=6)
+                                        if user.memory_enabled
+                                        else []
+                                    )
+                                    assembled = build_character_prompt(
+                                        character=character,
+                                        user=user,
+                                        memories=memories,
+                                        summary=latest_summary,
+                                        recent_messages=recent_messages,
+                                        user_message=cleaned_text,
+                                        detected_language=detected_lang,
+                                    )
+                                    assembled_messages = assembled.messages
+                                    max_tokens_override = _mode_max_tokens(user.response_mode, ai_engine.max_tokens)
+                                    est_prompt_tokens = assembled.estimated_tokens
+
+        if early_reply is not None:
+            reply_text = early_reply
+        else:
+            # Phase 2: ZERO SQLite locks held while Ollama generates!
+            result = await ai_engine.generate_chat(
+                assembled_messages or [],
+                max_tokens_override=max_tokens_override,
+            )
+
+            # Phase 3: Short SQLite transaction — save assistant reply & usage stats
+            reply_text = (
+                safe_truncate(result.content, settings.telegram_max_message_length - 100)
+                if result.ok
+                else (result.error_message or "I couldn't reach the local AI model right now. Please try again.")
+            )
+            with session_scope() as db:
+                db.add(
+                    Message(
+                        conversation_id=conv_id,
+                        user_id=user_id,
+                        character_id=char_id,
+                        role="assistant",
+                        content=reply_text,
+                        language=detected_lang,
+                        model_name=result.model_used,
+                        latency_ms=result.latency_ms,
+                        token_estimate=estimate_tokens(reply_text) if result.ok else 0,
+                        inference_failed=not result.ok,
+                    )
+                )
+                from app.models.conversation import Conversation
+
+                conv_row = db.get(Conversation, conv_id)
+                if conv_row and result.ok:
+                    conv_row.message_count += 1
+                    conv_row.updated_at = datetime.now(timezone.utc)
+                record_usage(
+                    db,
+                    user_id=user_id,
+                    succeeded=result.ok,
+                    latency_ms=result.latency_ms,
+                    tokens_estimated=(est_prompt_tokens + estimate_tokens(reply_text)) if result.ok else 0,
+                )
+                if result.ok:
+                    maybe_create_summary(
+                        db,
+                        conversation_id=conv_id,
+                        user_id=user_id,
+                        character_id=char_id,
+                        trigger_count=settings.summary_trigger_messages,
+                    )
+    finally:
+        stop_typing.set()
+        try:
+            await typing_task
+        except Exception:
+            pass
+
+    chunks = split_telegram_message(reply_text, limit=min(settings.telegram_max_message_length, 4000))
     for chunk in chunks:
         await update.effective_message.reply_text(chunk)
 
@@ -364,7 +552,10 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
     if not query or not update.effective_user:
         return
     data = query.data or ""
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
 
     if data == "noop":
         return

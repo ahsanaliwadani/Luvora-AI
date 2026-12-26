@@ -77,6 +77,7 @@ def build_telegram_application() -> Application | None:
         .connect_timeout(settings.telegram_request_timeout)
         .read_timeout(settings.telegram_request_timeout)
         .write_timeout(settings.telegram_request_timeout)
+        .concurrent_updates(4)
         .build()
     )
 

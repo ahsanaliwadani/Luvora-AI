@@ -1,9 +1,10 @@
-"""Local AI inference engine backed by Ollama with ARM64 low-RAM safeguards, circuit breaker, and output sanitization."""
+"""Fast local AI inference engine backed by Ollama with 60s model cache, persistent HTTP pool, circuit breaker, and output sanitization."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -28,7 +29,7 @@ class InferenceResult:
 
 
 class OllamaAIEngine:
-    """Managed Ollama inference client with bounded concurrency, circuit breaker, and honest failure reporting."""
+    """Managed Ollama inference client optimized for fast low-RAM ARM64 responses."""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -37,11 +38,19 @@ class OllamaAIEngine:
         self._active = 0
         self._state_lock = asyncio.Lock()
 
+        # Model list cache eliminates redundant GET /api/tags before every chat message
+        self._models_cache: list[str] = []
+        self._models_cache_ts: float = 0.0
+        self._models_cache_ttl: float = 60.0
+
+        # Persistent keep-alive HTTP client pool
+        self._http_client: httpx.AsyncClient | None = None
+
         # Circuit breaker protects 1 OCPU VPS from cascading timeouts
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
         self._circuit_threshold = 3
-        self._circuit_cooldown_seconds = 15.0
+        self._circuit_cooldown_seconds = 12.0
 
         # Lightweight runtime metrics
         self._total_requests = 0
@@ -59,6 +68,19 @@ class OllamaAIEngine:
         self.num_ctx = self.settings.ollama_num_ctx
         self.concurrency_limit = self.settings.ollama_concurrency_limit
         self.queue_max_size = self.settings.ollama_queue_max_size
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                base_url=self.settings.ollama_host,
+                timeout=httpx.Timeout(float(self.settings.ollama_timeout_seconds), connect=5.0),
+            )
+        return self._http_client
+
+    def _effective_threads(self) -> int:
+        if self.settings.ollama_num_threads and self.settings.ollama_num_threads > 0:
+            return self.settings.ollama_num_threads
+        return max(1, os.cpu_count() or 1)
 
     def update_runtime_config(
         self,
@@ -89,6 +111,8 @@ class OllamaAIEngine:
         if concurrency_limit is not None and concurrency_limit != self.concurrency_limit:
             self.concurrency_limit = concurrency_limit
             self._semaphore = asyncio.Semaphore(concurrency_limit)
+        # Invalidate cache so new model selection applies immediately
+        self._models_cache_ts = 0.0
 
     @property
     def circuit_state(self) -> str:
@@ -130,21 +154,26 @@ class OllamaAIEngine:
             "disk_percent": round(disk.percent, 1),
         }
 
-    async def list_installed_models(self) -> tuple[bool, list[str], str | None]:
-        url = f"{self.settings.ollama_host}/api/tags"
+    async def list_installed_models(self, *, use_cache: bool = False) -> tuple[bool, list[str], str | None]:
+        now = time.monotonic()
+        if use_cache and self._models_cache and (now - self._models_cache_ts) < self._models_cache_ttl:
+            return True, list(self._models_cache), None
+
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(url)
-                resp.raise_for_status()
-                payload = resp.json()
-                models = [str(m.get("name", "")) for m in payload.get("models", []) if m.get("name")]
-                return True, models, None
+            client = self._get_client()
+            resp = await client.get("/api/tags", timeout=5.0)
+            resp.raise_for_status()
+            payload = resp.json()
+            models = [str(m.get("name", "")) for m in payload.get("models", []) if m.get("name")]
+            self._models_cache = models
+            self._models_cache_ts = now
+            return True, models, None
         except Exception as exc:
             err = redact_secrets(str(exc))
             return False, [], err
 
     async def check_health(self) -> dict[str, Any]:
-        reachable, models, error = await self.list_installed_models()
+        reachable, models, error = await self.list_installed_models(use_cache=False)
         resources = self.get_system_resources()
         primary_available = self.primary_model in models
         fallback_available = self.fallback_model in models
@@ -186,7 +215,11 @@ class OllamaAIEngine:
             return self.primary_model
         if self.fallback_model in installed:
             return self.fallback_model
-        return None
+        # Fallback safely to the smallest installed qwen/llama model if exact configured tag isn't present
+        for candidate in ("qwen2.5:0.5b-instruct-q4_K_M", "qwen2.5:1.5b-instruct-q4_K_M", "qwen2.5:3b-instruct-q4_K_M"):
+            if candidate in installed:
+                return candidate
+        return installed[0] if installed else None
 
     async def generate_chat(
         self,
@@ -197,7 +230,6 @@ class OllamaAIEngine:
         start = time.monotonic()
         self._total_requests += 1
 
-        # Fast-fail when circuit breaker is open to preserve low-RAM responsiveness
         if self.circuit_state == "open":
             remaining = max(1, int(self._circuit_open_until - time.monotonic()))
             return InferenceResult(
@@ -209,7 +241,6 @@ class OllamaAIEngine:
                 error_message=f"The local AI engine is recovering from recent errors. Please retry in {remaining} seconds.",
             )
 
-        # Check queue capacity before waiting
         async with self._state_lock:
             if self._waiting >= self.queue_max_size:
                 self._record_failure("queue_full")
@@ -219,7 +250,7 @@ class OllamaAIEngine:
                     model_used="",
                     latency_ms=int((time.monotonic() - start) * 1000),
                     error_code="queue_full",
-                    error_message="The local AI server is currently busy with other requests. Please try again in a moment.",
+                    error_message="The local AI server is currently busy. Please try again in a few seconds.",
                 )
             self._waiting += 1
 
@@ -235,7 +266,7 @@ class OllamaAIEngine:
                 model_used="",
                 latency_ms=int((time.monotonic() - start) * 1000),
                 error_code="queue_timeout",
-                error_message="Your request waited too long in the queue on this server. Please send it again shortly.",
+                error_message="Your request waited too long in queue. Please send it again shortly.",
             )
 
         async with self._state_lock:
@@ -243,7 +274,7 @@ class OllamaAIEngine:
             self._active += 1
 
         try:
-            reachable, installed, _err = await self.list_installed_models()
+            reachable, installed, _err = await self.list_installed_models(use_cache=True)
             if not reachable:
                 self._record_failure("ollama_unreachable")
                 return InferenceResult(
@@ -259,7 +290,6 @@ class OllamaAIEngine:
             memory_pressure = resources["ram_percent"] >= self.settings.ollama_ram_warn_percent
             model_name = self._choose_model(installed, memory_pressure)
             if not model_name:
-                logger.warning("No configured Ollama model available. Installed=%s", installed)
                 self._record_failure("model_missing")
                 return InferenceResult(
                     ok=False,
@@ -267,55 +297,57 @@ class OllamaAIEngine:
                     model_used="",
                     latency_ms=int((time.monotonic() - start) * 1000),
                     error_code="model_missing",
-                    error_message="No configured local AI model is currently installed on the server.",
+                    error_message="No local AI model is installed on the server.",
                 )
 
+            keep_alive_val: str | int = -1 if self.settings.ollama_keep_alive == "-1" else self.settings.ollama_keep_alive
             payload = {
                 "model": model_name,
                 "messages": messages,
                 "stream": False,
-                "keep_alive": self.settings.ollama_keep_alive,
+                "keep_alive": keep_alive_val,
                 "options": {
                     "temperature": self.temperature,
                     "top_p": self.top_p,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,
-                    "num_thread": self.settings.ollama_num_threads,
+                    "num_thread": self._effective_threads(),
                 },
             }
 
+            client = self._get_client()
             last_error = ""
             attempts = self.settings.ollama_max_retries + 1
             for attempt in range(attempts):
                 try:
-                    async with httpx.AsyncClient(timeout=float(self.settings.ollama_timeout_seconds)) as client:
-                        resp = await client.post(f"{self.settings.ollama_host}/api/chat", json=payload)
-                        resp.raise_for_status()
-                        data = resp.json()
-                        raw_text = str((data.get("message") or {}).get("content", ""))
-                        text = sanitize_model_output(raw_text)
-                        if not text:
-                            raise ValueError("Ollama returned an empty response body.")
-                        latency_ms = int((time.monotonic() - start) * 1000)
-                        self._record_success(latency_ms)
-                        return InferenceResult(
-                            ok=True,
-                            content=text,
-                            model_used=model_name,
-                            latency_ms=latency_ms,
-                        )
+                    resp = await client.post("/api/chat", json=payload)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    raw_text = str((data.get("message") or {}).get("content", ""))
+                    text = sanitize_model_output(raw_text)
+                    if not text:
+                        raise ValueError("Ollama returned an empty response body.")
+                    latency_ms = int((time.monotonic() - start) * 1000)
+                    self._record_success(latency_ms)
+                    return InferenceResult(
+                        ok=True,
+                        content=text,
+                        model_used=model_name,
+                        latency_ms=latency_ms,
+                    )
                 except httpx.TimeoutException:
                     last_error = "timeout"
-                    logger.warning("Ollama inference timeout (attempt %d/%d, model=%s)", attempt + 1, attempts, model_name)
+                    logger.warning("Ollama timeout (attempt %d/%d, model=%s)", attempt + 1, attempts, model_name)
                 except Exception as exc:
                     last_error = redact_secrets(str(exc))
-                    logger.warning("Ollama inference error (attempt %d/%d, model=%s): %s", attempt + 1, attempts, model_name, last_error)
+                    self._models_cache_ts = 0.0
+                    logger.warning("Ollama error (attempt %d/%d, model=%s): %s", attempt + 1, attempts, model_name, last_error)
 
                 if attempt + 1 < attempts:
                     if model_name != self.fallback_model and self.fallback_model in installed:
                         model_name = self.fallback_model
                         payload["model"] = model_name
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(0.4)
 
             self._record_failure("inference_failed")
             return InferenceResult(
@@ -324,7 +356,7 @@ class OllamaAIEngine:
                 model_used=model_name,
                 latency_ms=int((time.monotonic() - start) * 1000),
                 error_code="inference_failed",
-                error_message="I could not generate a reply because the local AI model did not respond in time. No fake reply was produced.",
+                error_message="Local AI timed out. Please try a shorter message or retry in a moment.",
             )
         finally:
             async with self._state_lock:
