@@ -444,7 +444,7 @@ def test_404_deprecated_model_auto_discovers_live_models(monkeypatch):
     """HTTP 404 model_not_found triggers GET /openai/v1/models, auto-heals models, and completes both key test and chat."""
     from app.services.cloud_ai_router import normalize_groq_model
 
-    assert normalize_groq_model("llama-3.3-70b-versatile") == "openai/gpt-oss-120b"
+    assert normalize_groq_model("llama-3.3-70b-versatile") == "qwen/qwen3.8-27b"
     assert normalize_groq_model("llama-3.1-8b-instant") == "openai/gpt-oss-20b"
 
     cloud_ai_router.configure(
