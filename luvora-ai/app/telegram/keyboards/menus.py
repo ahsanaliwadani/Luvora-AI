@@ -14,12 +14,11 @@ PAGE_SIZE = 4
 def main_reply_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
-            ["Characters", "Profile"],
-            ["Memory", "Settings"],
-            ["Credits", "Help"],
+            ["Characters", "Settings"],
+            ["Profile", "Fresh Chat"],
         ],
         resize_keyboard=True,
-        input_field_placeholder="Message your AI companion...",
+        input_field_placeholder="Say hey...",
     )
 
 
@@ -28,19 +27,15 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton("Characters", callback_data="menu:characters:0"),
-                InlineKeyboardButton("Profile", callback_data="menu:profile"),
-            ],
-            [
-                InlineKeyboardButton("Memory", callback_data="menu:memory"),
                 InlineKeyboardButton("Settings", callback_data="menu:settings"),
             ],
             [
-                InlineKeyboardButton("Language", callback_data="menu:language"),
-                InlineKeyboardButton("Plans", callback_data="menu:subscribe"),
+                InlineKeyboardButton("Profile", callback_data="menu:profile"),
+                InlineKeyboardButton("Memory", callback_data="menu:memory"),
             ],
             [
-                InlineKeyboardButton("Reset", callback_data="menu:reset_confirm"),
-                InlineKeyboardButton("Privacy", callback_data="menu:privacy"),
+                InlineKeyboardButton("Language", callback_data="menu:language"),
+                InlineKeyboardButton("Fresh Chat", callback_data="menu:reset_confirm"),
             ],
         ]
     )

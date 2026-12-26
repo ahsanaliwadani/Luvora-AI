@@ -129,10 +129,10 @@ def get_active_character_for_user(db: Session, user: User) -> Character | None:
 
 def _mode_max_tokens(mode: str, default_tokens: int) -> int:
     if mode == "short":
-        return min(default_tokens, 80)
+        return min(default_tokens, 60)
     if mode == "detailed":
-        return min(max(default_tokens, 200), 260)
-    return min(default_tokens, 140)
+        return min(max(default_tokens, 160), 200)
+    return min(default_tokens, 105)
 
 
 def _safety_refusal(kind: str, character_name: str) -> str:

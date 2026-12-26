@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" role="img" aria-label="Luvora AI Icon">
+  <defs>
+    <linearGradient id="lv-grad" x1="16" y1="20" x2="112" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7654F6"/>
+      <stop offset="52%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#F09BCB"/>
+    </linearGradient>
+    <linearGradient id="lv-grad-alt" x1="112" y1="20" x2="16" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F09BCB"/>
+      <stop offset="50%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#7654F6"/>
+    </linearGradient>
+  </defs>
+  <!-- Left interlocking neural arc -->
+  <path d="M64 102 C36 82, 18 66, 18 46 C18 30, 30 20, 44 20 C54 20, 61 26, 64 34 C59 44, 52 54, 48 64 C44 74, 52 88, 64 96 Z" fill="url(#lv-grad)"/>
+  <!-- Right interlocking neural arc -->
+  <path d="M64 102 C92 82, 110 66, 110 46 C110 30, 98 20, 84 20 C74 20, 67 26, 64 34 C69 44, 76 54, 80 64 C84 74, 76 88, 64 96 Z" fill="url(#lv-grad-alt)" fill-opacity="0.92"/>
+  <!-- Outer subtle connection ribbon -->
+  <path d="M36 48 C36 37, 45 31, 54 36 C60 39, 64 46, 64 56 C64 46, 68 39, 74 36 C83 31, 92 37, 92 48 C92 64, 74 79, 64 87 C54 79, 36 64, 36 48 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2.2"/>
+  <!-- Central neural spark core -->
+  <circle cx="64" cy="57" r="5.5" fill="#FFFFFF"/>
+  <circle cx="64" cy="57" r="10" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.6"/>
+</svg>

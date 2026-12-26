@@ -926,3 +926,358 @@ def admin_create_backup(
     db.commit()
     return info
 
+
+@router.post("/characters/refresh-defaults")
+def admin_refresh_default_characters(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Sync the 5 starter characters with updated warm personas, 1-shot examples, and studio portraits without touching user chats."""
+    from app.services.character_service import refresh_default_characters
+
+    admin, session = auth
+    verify_csrf(request, session)
+    result = refresh_default_characters(db)
+    write_audit_log(
+        db,
+        action="character.defaults_refreshed",
+        actor_id=admin.id,
+        target_type="character",
+        target_id="defaults",
+        details=result,
+    )
+    db.commit()
+    return {"status": "refreshed", **result}
+
+
+@router.post("/ai/test-chat")
+async def admin_test_chat(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run a live prompt through the exact character prompt + local Ollama inference pipeline for rapid tuning."""
+    from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+    from app.services.language import detect_language
+    from app.services.prompt_manager import build_character_prompt
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    character_id = str(body.get("character_id", "")).strip()
+    message = safe_truncate(str(body.get("message", "")).strip(), 600)
+    response_mode = str(body.get("response_mode", "normal")).strip()
+    if response_mode not in {"short", "normal", "detailed"}:
+        response_mode = "normal"
+    if not message:
+        raise HTTPException(status_code=400, detail="Enter a test message.")
+
+    char = get_character_by_id(db, character_id) if character_id else None
+    if not char:
+        chars = list_characters(db, enabled_only=True)
+        char = chars[0] if chars else None
+    if not char:
+        raise HTTPException(status_code=404, detail="No characters available.")
+
+    if detect_prompt_exfiltration(message):
+        return {"ok": True, "reply": "Blocked by prompt-exfiltration shield.", "blocked": "exfiltration", "latency_ms": 0, "model_used": "guardrail", "estimated_tokens": 0, "character": char.name}
+    unsafe = detect_unsafe_request(message)
+    if unsafe:
+        return {"ok": True, "reply": f"Blocked by safety guardrail ({unsafe}).", "blocked": unsafe, "latency_ms": 0, "model_used": "guardrail", "estimated_tokens": 0, "character": char.name}
+
+    dummy_user = User(
+        display_name=admin.username,
+        preferred_nickname=admin.username,
+        preferred_language="auto",
+        response_mode=response_mode,
+        memory_enabled=False,
+    )
+    detected_lang = detect_language(message, preferred="auto")
+    assembled = build_character_prompt(
+        character=char,
+        user=dummy_user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message=message,
+        detected_language=detected_lang,
+    )
+    from app.services.conversation_service import _mode_max_tokens
+
+    result = await ai_engine.generate_chat(
+        assembled.messages,
+        max_tokens_override=_mode_max_tokens(response_mode, ai_engine.max_tokens),
+    )
+    return {
+        "ok": result.ok,
+        "reply": result.content if result.ok else (result.error_message or "Inference failed"),
+        "latency_ms": result.latency_ms,
+        "model_used": result.model_used,
+        "estimated_tokens": assembled.estimated_tokens,
+        "intent_hint": assembled.intent_hint,
+        "detected_language": detected_lang,
+        "character": char.name,
+        "error_code": result.error_code,
+    }
+
+
+@router.post("/security/test")
+async def admin_security_test(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Dry-run any sample text against the live sanitization, PII, exfiltration, and intent classifiers."""
+    from app.security.sanitize import (
+        contains_sensitive_pii,
+        detect_intent_hint,
+        detect_prompt_exfiltration,
+        detect_unsafe_request,
+        strip_invisible_chars,
+    )
+
+    _, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    text = str(body.get("text", ""))[:1000]
+    cleaned = strip_invisible_chars(text)
+    return {
+        "normalized_length": len(cleaned),
+        "invisible_chars_removed": len(text) - len(cleaned),
+        "prompt_exfiltration": detect_prompt_exfiltration(cleaned),
+        "unsafe_category": detect_unsafe_request(cleaned),
+        "contains_sensitive_pii": contains_sensitive_pii(cleaned),
+        "intent_hint": detect_intent_hint(cleaned),
+    }
+
+
+@router.post("/telegram/broadcast")
+async def admin_telegram_broadcast(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a rate-limited announcement to active Telegram users (supports dry_run preview)."""
+    import asyncio
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    text = str(body.get("message", "")).strip()
+    dry_run = bool(body.get("dry_run", True))
+    if len(text) < 3 or len(text) > 1500:
+        raise HTTPException(status_code=400, detail="Message must be between 3 and 1500 characters.")
+
+    accounts = list(
+        db.scalars(
+            select(TelegramAccount)
+            .join(User, User.id == TelegramAccount.user_id)
+            .where(User.status == "active", TelegramAccount.chat_id.is_not(None))
+        ).all()
+    )
+    if dry_run:
+        return {"dry_run": True, "recipients": len(accounts)}
+
+    tg_app = getattr(request.app.state, "telegram_app", None)
+    if tg_app is None:
+        raise HTTPException(status_code=503, detail="Telegram bot is not running in this process. Ensure TELEGRAM_BOT_TOKEN is configured.")
+
+    sent = 0
+    failed = 0
+    for acc in accounts:
+        try:
+            await tg_app.bot.send_message(chat_id=acc.chat_id, text=text)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.06)
+
+    write_audit_log(
+        db,
+        action="telegram.broadcast_sent",
+        actor_id=admin.id,
+        target_type="telegram",
+        target_id="all_active",
+        details={"sent": sent, "failed": failed, "length": len(text)},
+    )
+    db.commit()
+    return {"dry_run": False, "recipients": len(accounts), "sent": sent, "failed": failed}
+
+
+@router.get("/brand/assets")
+def admin_list_brand_assets(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Return real files present inside app/static/brand/ with sizes and public static URLs."""
+    brand_dir = Path(__file__).resolve().parent.parent / "static" / "brand"
+    if not brand_dir.exists():
+        return {"items": []}
+
+    items: list[dict[str, Any]] = []
+    for f in sorted(brand_dir.iterdir()):
+        if not f.is_file():
+            continue
+        ext = f.suffix.lower().lstrip(".")
+        if ext not in {"svg", "png", "webp", "md"}:
+            continue
+        items.append(
+            {
+                "name": f.name,
+                "url": f"/static/brand/{f.name}",
+                "format": ext.upper(),
+                "size_bytes": f.stat().st_size,
+            }
+        )
+    return {"items": items}
+
+
+@router.post("/users/{user_id}/reset-quota")
+def admin_reset_user_quota(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reset a user's daily message count for today (audited)."""
+    admin, session = auth
+    verify_csrf(request, session)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    today = date.today()
+    usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == user.id, UsageRecord.usage_date == today))
+    previous = usage.messages_sent if usage else 0
+    if usage:
+        usage.messages_sent = 0
+    write_audit_log(
+        db,
+        action="user.quota_reset",
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user.id,
+        details={"date": today.isoformat(), "previous_messages": previous},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"user_id": user.id, "messages_today": 0, "previous": previous}
+
+
+@router.get("/users/export-csv")
+def admin_export_users_csv(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download a CSV snapshot of Telegram users (audited)."""
+    import csv
+    import io
+
+    admin, _ = auth
+    today = date.today()
+    users = list(db.scalars(select(User).order_by(User.last_active_at.desc()).limit(2000)).all())
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["user_id", "display_name", "telegram_username", "telegram_user_id", "status", "plan", "character", "messages_today", "daily_limit", "credits", "language", "last_active_at"])
+    for u in users:
+        plan, _ = get_active_plan_for_user(db, u.id)
+        usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == u.id, UsageRecord.usage_date == today))
+        char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
+        writer.writerow([
+            u.id,
+            u.display_name,
+            u.telegram_account.username if u.telegram_account else "",
+            u.telegram_account.telegram_user_id if u.telegram_account else "",
+            u.status,
+            plan.code,
+            char.name if char else "",
+            usage.messages_sent if usage else 0,
+            plan.daily_message_limit,
+            u.credit_balance,
+            u.preferred_language,
+            u.last_active_at.isoformat() if u.last_active_at else "",
+        ])
+
+    write_audit_log(
+        db,
+        action="users.csv_exported",
+        actor_id=admin.id,
+        target_type="user",
+        target_id="bulk",
+        details={"rows": len(users)},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="luvora-users.csv"'},
+    )
+
+
+@router.get("/audit-logs/export-csv")
+def admin_export_audit_csv(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download recent audit logs as CSV."""
+    import csv
+    import io
+
+    logs = list(db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(2000)).all())
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["created_at", "actor_type", "actor_id", "action", "target_type", "target_id", "details"])
+    for entry in logs:
+        writer.writerow([
+            entry.created_at.isoformat() if entry.created_at else "",
+            entry.actor_type,
+            entry.actor_id,
+            entry.action,
+            entry.target_type,
+            entry.target_id,
+            entry.details_json,
+        ])
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="luvora-audit-logs.csv"'},
+    )
+
+
+@router.post("/telegram/status")
+async def admin_telegram_status(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Read-only probe of Telegram Bot API getMe & getWebhookInfo (never leaks bot token)."""
+    import httpx
+
+    _, session = auth
+    verify_csrf(request, session)
+    settings = get_settings()
+    if not settings.telegram_bot_token:
+        return {"ok": False, "configured": False, "error": "TELEGRAM_BOT_TOKEN is not configured."}
+
+    base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            me_resp = await client.get(f"{base}/getMe")
+            wh_resp = await client.get(f"{base}/getWebhookInfo")
+        me_json = me_resp.json() if me_resp.headers.get("content-type", "").startswith("application/json") else {}
+        wh_json = wh_resp.json() if wh_resp.headers.get("content-type", "").startswith("application/json") else {}
+        me_res = me_json.get("result") or {}
+        wh_res = wh_json.get("result") or {}
+        return {
+            "ok": bool(me_json.get("ok")),
+            "configured": True,
+            "mode": settings.effective_telegram_mode,
+            "username": me_res.get("username") or "",
+            "first_name": me_res.get("first_name") or "",
+            "webhook_url": wh_res.get("url") or "",
+            "pending_updates": int(wh_res.get("pending_update_count") or 0),
+            "last_error_message": str(wh_res.get("last_error_message") or "")[:200],
+        }
+    except Exception as exc:
+        return {"ok": False, "configured": True, "error": f"Telegram API check failed: {type(exc).__name__}"}

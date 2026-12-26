@@ -26,20 +26,13 @@ BOT_DESCRIPTION = (
 )
 
 BOT_COMMANDS = [
-    {"command": "start", "description": "Welcome and quick start"},
-    {"command": "menu", "description": "Open navigation menu"},
-    {"command": "characters", "description": "Browse AI characters"},
-    {"command": "select", "description": "Switch active character"},
-    {"command": "profile", "description": "View account profile and quota"},
-    {"command": "memory", "description": "Inspect or manage saved memory"},
-    {"command": "settings", "description": "Response mode and preferences"},
-    {"command": "language", "description": "Choose English, Urdu, or Roman Urdu"},
-    {"command": "reset", "description": "Reset current character chat"},
-    {"command": "privacy", "description": "Privacy, export, and account deletion"},
-    {"command": "subscribe", "description": "View Free and Premium plans"},
-    {"command": "credits", "description": "Check credit balance"},
-    {"command": "support", "description": "Contact support"},
-    {"command": "help", "description": "Command reference"},
+    {"command": "menu", "description": "Quick menu"},
+    {"command": "characters", "description": "Pick your companion"},
+    {"command": "profile", "description": "Your profile & quota"},
+    {"command": "memory", "description": "Saved notes"},
+    {"command": "settings", "description": "Speed, tone & language"},
+    {"command": "reset", "description": "Start a fresh chat"},
+    {"command": "help", "description": "Quick guide"},
 ]
 
 _TOKEN_RE = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b")

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Luvora AI Favicon">
+  <defs>
+    <radialGradient id="lv-fav-bg" cx="50%" cy="22%" r="85%">
+      <stop offset="0%" stop-color="#241645"/>
+      <stop offset="100%" stop-color="#090811"/>
+    </radialGradient>
+    <linearGradient id="lv-fav-g" x1="10" y1="12" x2="54" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7654F6"/>
+      <stop offset="52%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#F09BCB"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#lv-fav-bg)"/>
+  <g transform="translate(8,8) scale(0.375)">
+    <path d="M64 102 C36 82, 18 66, 18 46 C18 30, 30 20, 44 20 C54 20, 61 26, 64 34 C59 44, 52 54, 48 64 C44 74, 52 88, 64 96 Z" fill="url(#lv-fav-g)"/>
+    <path d="M64 102 C92 82, 110 66, 110 46 C110 30, 98 20, 84 20 C74 20, 67 26, 64 34 C69 44, 76 54, 80 64 C84 74, 76 88, 64 96 Z" fill="url(#lv-fav-g)" fill-opacity="0.88"/>
+    <circle cx="64" cy="57" r="6.5" fill="#FFFFFF"/>
+  </g>
+</svg>

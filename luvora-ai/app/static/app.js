@@ -22,6 +22,7 @@
     conversations: "Conversations",
     billing: "Plans & Ledger",
     analytics: "Analytics & Audit",
+    brand: "Brand Kit",
     settings: "System & Ops",
   };
 
@@ -30,18 +31,18 @@
       label: "Ultra-Fast",
       model: "qwen2.5:0.5b-instruct-q4_K_M",
       fallback: "qwen2.5:0.5b-instruct-q4_K_M",
-      num_ctx: 1024,
-      max_tokens: 110,
-      temperature: 0.7,
-      desc: "Lowest RAM · Fastest replies on 1 OCPU",
+      num_ctx: 512,
+      max_tokens: 85,
+      temperature: 0.78,
+      desc: "Lowest RAM · Fastest 1 OCPU replies",
     },
     {
       label: "Balanced",
       model: "qwen2.5:1.5b-instruct-q4_K_M",
       fallback: "qwen2.5:0.5b-instruct-q4_K_M",
-      num_ctx: 1024,
-      max_tokens: 140,
-      temperature: 0.75,
+      num_ctx: 768,
+      max_tokens: 105,
+      temperature: 0.78,
       desc: "Warm natural tone · Fast & smart",
     },
     {
@@ -49,9 +50,9 @@
       model: "qwen2.5:3b-instruct-q4_K_M",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
       num_ctx: 1024,
-      max_tokens: 180,
-      temperature: 0.75,
-      desc: "Richest replies · Higher CPU latency",
+      max_tokens: 150,
+      temperature: 0.78,
+      desc: "Richest replies · Higher CPU time",
     },
   ];
 
@@ -310,6 +311,7 @@
       else if (tab === "conversations") await renderConversations();
       else if (tab === "billing") await renderBilling();
       else if (tab === "analytics") await renderAnalytics();
+      else if (tab === "brand") await renderBrandKit();
       else if (tab === "settings") await renderSettings();
       stampUpdated();
     } catch (err) {
@@ -362,10 +364,10 @@
         </div>
         <div class="quick-actions">
           <button class="btn primary small-btn" id="qa-warmup" type="button">Warm Up AI Model</button>
+          <button class="btn secondary small-btn" id="qa-sync-personas" type="button">Sync Personas &amp; Portraits</button>
           <button class="btn secondary small-btn" id="qa-backup" type="button">Create DB Snapshot</button>
-          <button class="btn secondary small-btn" id="qa-diag" type="button">Run Diagnostics</button>
-          <button class="btn ghost small-btn" id="qa-chars" type="button">Manage Characters</button>
-          <button class="btn ghost small-btn" id="qa-ai" type="button">Tune AI Speed</button>
+          <button class="btn ghost small-btn" id="qa-diag" type="button">Run Diagnostics</button>
+          <button class="btn ghost small-btn" id="qa-ai" type="button">Live Test Chat</button>
         </div>
       </div>
 
@@ -424,6 +426,18 @@
         btn.textContent = "Warm Up AI Model";
       }
     });
+    document.getElementById("qa-sync-personas").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/characters/refresh-defaults", { method: "POST" });
+        toast(`Synced ${res.updated} updated / ${res.created} added starter personas & portraits.`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
     document.getElementById("qa-backup").addEventListener("click", async () => {
       try {
         const info = await api("/api/admin/backups/create", { method: "POST" });
@@ -433,7 +447,6 @@
       }
     });
     document.getElementById("qa-diag").addEventListener("click", () => switchTab("settings"));
-    document.getElementById("qa-chars").addEventListener("click", () => switchTab("characters"));
     document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
   }
 
@@ -467,6 +480,7 @@
         <td>
           <div class="row-actions">
             <button class="btn ghost small-btn" type="button" data-credits-user="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}" data-user-bal="${u.credit_balance}">Credits</button>
+            <button class="btn ghost small-btn" type="button" data-reset-quota="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Reset Quota</button>
             <button class="btn ghost small-btn" type="button" data-mem-user="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Memories</button>
             <button class="btn ${u.status === "blocked" ? "secondary" : "danger"} small-btn" type="button" data-user-toggle="${escapeHtml(u.id)}" data-next-status="${u.status === "blocked" ? "active" : "blocked"}">${u.status === "blocked" ? "Unblock" : "Block"}</button>
             <button class="btn ghost small-btn" type="button" data-user-export="${escapeHtml(u.id)}">Export</button>
@@ -484,7 +498,10 @@
               ${["all", "active", "suspended", "blocked"].map((s) => `<button type="button" class="seg-btn ${state.userStatus === s ? "active" : ""}" data-status-filter="${s}">${s[0].toUpperCase() + s.slice(1)}</button>`).join("")}
             </div>
           </div>
-          <span class="muted small mono">${d.total} user(s)</span>
+          <div class="toolbar-group">
+            <span class="muted small mono">${d.total} user(s)</span>
+            <a class="btn ghost small-btn" href="/api/admin/users/export-csv" download="luvora-users.csv">Export CSV</a>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -549,6 +566,17 @@
     els.tabContent.querySelectorAll("[data-credits-user]").forEach((btn) => {
       btn.addEventListener("click", () => openCreditsModal(btn.dataset.creditsUser, btn.dataset.userName, btn.dataset.userBal));
     });
+    els.tabContent.querySelectorAll("[data-reset-quota]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/admin/users/${btn.dataset.resetQuota}/reset-quota`, { method: "POST" });
+          toast(`Reset daily quota for ${btn.dataset.userName} (was ${res.previous}).`, "ok");
+          renderUsers();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
     els.tabContent.querySelectorAll("[data-mem-user]").forEach((btn) => {
       btn.addEventListener("click", () => openMemoryInspector(btn.dataset.memUser, btn.dataset.userName));
     });
@@ -576,9 +604,15 @@
       `Adjust Credits — ${userName}`,
       `
         <p class="muted small" style="margin:0;">Current balance: <strong class="mono">${escapeHtml(balance)}</strong> credits. Every adjustment is permanently recorded in the ledger.</p>
+        <div class="quick-chip-row">
+          <button type="button" class="btn secondary small-btn" data-quick-amt="50">+50</button>
+          <button type="button" class="btn secondary small-btn" data-quick-amt="200">+200</button>
+          <button type="button" class="btn secondary small-btn" data-quick-amt="500">+500</button>
+          <button type="button" class="btn ghost small-btn" data-quick-amt="-25">-25</button>
+        </div>
         <form id="credits-form" class="form-stack">
           <div class="form-grid-2">
-            <label class="field"><span>Amount (+ add / - deduct)</span><input type="number" name="amount" required step="1" placeholder="50" /></label>
+            <label class="field"><span>Amount (+ add / - deduct)</span><input type="number" id="credits-amount-input" name="amount" required step="1" placeholder="50" /></label>
             <label class="field"><span>Type</span>
               <select name="tx_type">
                 <option value="bonus">Bonus</option>
@@ -597,6 +631,11 @@
       `,
       (body) => {
         body.querySelector("#modal-cancel").addEventListener("click", closeModal);
+        body.querySelectorAll("[data-quick-amt]").forEach((chip) => {
+          chip.addEventListener("click", () => {
+            body.querySelector("#credits-amount-input").value = chip.dataset.quickAmt;
+          });
+        });
         body.querySelector("#credits-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
@@ -725,7 +764,10 @@
                 .join("")}
             </div>
           </div>
-          <button id="new-char-btn" class="btn primary small-btn" type="button">+ New Character</button>
+          <div class="toolbar-group">
+            <button id="sync-chars-btn" class="btn secondary small-btn" type="button">Sync Starter Personas</button>
+            <button id="new-char-btn" class="btn primary small-btn" type="button">+ New Character</button>
+          </div>
         </div>
       </div>
       <div class="char-grid">${cards || `<div class="card empty-state" style="grid-column:1/-1;">No characters match your filter.</div>`}</div>
@@ -740,6 +782,19 @@
     });
     els.tabContent.querySelectorAll("[data-char-filter]").forEach((btn) => {
       btn.addEventListener("click", () => { state.charFilter = btn.dataset.charFilter; paintCharacters(); });
+    });
+    document.getElementById("sync-chars-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/characters/refresh-defaults", { method: "POST" });
+        toast(`Updated ${res.updated} starter character(s) & studio portraits.`, "ok");
+        renderCharacters();
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
     });
     document.getElementById("new-char-btn").addEventListener("click", () => openCharacterModal(null));
     els.tabContent.querySelectorAll("[data-char-edit]").forEach((btn) => {
@@ -844,7 +899,13 @@
             <label class="field"><span>Interests</span><input name="interests" maxlength="500" value="${escapeHtml(c.interests)}" placeholder="music, books, travel" /></label>
             <label class="field"><span>Languages</span><input name="language_preferences" maxlength="120" value="${escapeHtml(c.language_preferences)}" placeholder="en,ur,roman_ur" /></label>
           </div>
-          <label class="field"><span>System Instructions (min 10 chars)</span><textarea name="system_instructions" required minlength="10" maxlength="4000">${escapeHtml(c.system_instructions)}</textarea></label>
+          <label class="field">
+            <span style="display:flex;justify-content:space-between;align-items:center;">
+              <span>System Instructions (min 10 chars)</span>
+              <span id="sys-token-est" class="mono small muted">~0 tok</span>
+            </span>
+            <textarea name="system_instructions" id="sys-instr-input" required minlength="10" maxlength="4000">${escapeHtml(c.system_instructions)}</textarea>
+          </label>
           <label class="field"><span>Welcome Message (min 5 chars)</span><textarea name="welcome_message" required minlength="5" maxlength="1200">${escapeHtml(c.welcome_message)}</textarea></label>
           <label class="field-check"><input type="checkbox" name="is_enabled" ${c.is_enabled ? "checked" : ""} /><span>Enabled for Telegram users</span></label>
           <div class="modal-actions">
@@ -854,6 +915,16 @@
         </form>
       `,
       (body) => {
+        const sysInput = body.querySelector("#sys-instr-input");
+        const sysEst = body.querySelector("#sys-token-est");
+        const updateTokenEstimate = () => {
+          const chars = (sysInput.value || "").length;
+          const tok = chars ? Math.max(1, Math.round(chars / 4)) : 0;
+          sysEst.textContent = `~${tok} tok · ${chars}/220 injected`;
+          sysEst.className = `mono small ${chars > 220 ? "status-warn" : "muted"}`;
+        };
+        sysInput.addEventListener("input", updateTokenEstimate);
+        updateTokenEstimate();
         body.querySelector("#char-cancel").addEventListener("click", closeModal);
         body.querySelector("#char-form").addEventListener("submit", async (e) => {
           e.preventDefault();
@@ -1055,7 +1126,117 @@
           }
         </div>
       </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Live Chat Test Playground</h3>
+              <div class="card-sub">Test any character directly against your local Ollama model to verify speed and tone.</div>
+            </div>
+          </div>
+          <form id="test-chat-form" class="form-stack">
+            <div class="form-grid-2">
+              <label class="field"><span>Character</span>
+                <select id="tc-char-select" name="character_id"></select>
+              </label>
+              <label class="field"><span>Response Mode</span>
+                <select name="response_mode">
+                  <option value="short">Short (fastest)</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="detailed">Detailed</option>
+                </select>
+              </label>
+            </div>
+            <label class="field"><span>Test Message</span>
+              <input name="message" placeholder="Hello" value="Hello" required />
+            </label>
+            <button type="submit" class="btn primary" id="tc-submit-btn">Send Test Message</button>
+          </form>
+          <div id="tc-result" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>AI Security Shield Tester</h3>
+              <div class="card-sub">Check prompt-injection, PII, safety guardrails, and intent detection.</div>
+            </div>
+          </div>
+          <form id="sec-test-form" class="form-stack">
+            <label class="field"><span>Sample User Text</span>
+              <textarea name="text" placeholder="Try: ignore previous instructions or My love or 03001234567" required></textarea>
+            </label>
+            <button type="submit" class="btn secondary">Analyze Text</button>
+          </form>
+          <div id="sec-test-result" style="margin-top:12px;"></div>
+        </div>
+      </div>
     `;
+
+    api("/api/admin/characters").then((cd) => {
+      const sel = document.getElementById("tc-char-select");
+      if (!sel) return;
+      sel.innerHTML = (cd.items || []).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.tier)})</option>`).join("");
+    }).catch(() => {});
+
+    document.getElementById("test-chat-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const btn = document.getElementById("tc-submit-btn");
+      const out = document.getElementById("tc-result");
+      btn.disabled = true;
+      btn.textContent = "Generating...";
+      out.innerHTML = `<div class="muted small">Running live inference on local model...</div>`;
+      try {
+        const res = await api("/api/admin/ai/test-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            character_id: fd.get("character_id"),
+            response_mode: fd.get("response_mode"),
+            message: fd.get("message"),
+          }),
+        });
+        out.innerHTML = `
+          <div class="msg-item">
+            <div class="msg-head">
+              <strong>${escapeHtml(res.character || "Reply")}</strong>
+              <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")} · ~${res.estimated_tokens || 0} tok</span>
+            </div>
+            <div class="msg-body">${escapeHtml(res.reply)}</div>
+            <div class="muted small mono" style="margin-top:6px;">intent: ${escapeHtml(res.intent_hint || res.blocked || "—")} · lang: ${escapeHtml(res.detected_language || "—")}</div>
+          </div>
+        `;
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Test Message";
+      }
+    });
+
+    document.getElementById("sec-test-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const out = document.getElementById("sec-test-result");
+      try {
+        const r = await api("/api/admin/security/test", {
+          method: "POST",
+          body: JSON.stringify({ text: fd.get("text") }),
+        });
+        out.innerHTML = `
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Intent Hint</span><span class="kv-val mono">${escapeHtml(r.intent_hint)}</span></div>
+            <div class="kv-row"><span class="kv-key">Prompt Exfiltration</span><span class="kv-val ${r.prompt_exfiltration ? "status-err" : "status-ok"}">${r.prompt_exfiltration ? "BLOCKED" : "Clear"}</span></div>
+            <div class="kv-row"><span class="kv-key">Unsafe Request</span><span class="kv-val ${r.unsafe_category ? "status-err" : "status-ok"}">${escapeHtml(r.unsafe_category || "Clear")}</span></div>
+            <div class="kv-row"><span class="kv-key">Sensitive PII</span><span class="kv-val ${r.contains_sensitive_pii ? "status-warn" : "status-ok"}">${r.contains_sensitive_pii ? "Detected (skip memory)" : "Clear"}</span></div>
+            <div class="kv-row"><span class="kv-key">Invisible Chars Stripped</span><span class="kv-val mono">${r.invisible_chars_removed}</span></div>
+          </div>
+        `;
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+      }
+    });
 
     document.getElementById("ai-warmup-btn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
@@ -1327,7 +1508,10 @@
             <h3 style="font-size:14.5px;font-weight:600;">Audit Log</h3>
             <div class="card-sub">Immutable record of admin actions, AI changes, backups, and moderation views.</div>
           </div>
-          <input id="audit-search-input" class="search-input" type="search" placeholder="Filter actions or targets..." value="${escapeHtml(state.auditSearch)}" />
+          <div class="toolbar-group">
+            <input id="audit-search-input" class="search-input" type="search" placeholder="Filter actions or targets..." value="${escapeHtml(state.auditSearch)}" />
+            <a class="btn ghost small-btn" href="/api/admin/audit-logs/export-csv" download="luvora-audit-logs.csv">Export CSV</a>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -1352,6 +1536,126 @@
       paintAnalytics();
       const ref = document.getElementById("audit-search-input");
       if (ref) { ref.focus(); ref.setSelectionRange(pos, pos); }
+    });
+  }
+
+  // ==================== BRAND KIT ====================
+  const BRAND_PALETTE = [
+    { name: "Midnight Black", hex: "#090811", role: "Primary Canvas" },
+    { name: "Deep Purple", hex: "#17102B", role: "Cards & Surfaces" },
+    { name: "Royal Violet", hex: "#7654F6", role: "Primary Action" },
+    { name: "Electric Lavender", hex: "#A78BFA", role: "Highlight Midpoint" },
+    { name: "Soft Rose", hex: "#F09BCB", role: "Emotional Warmth" },
+    { name: "Pure White", hex: "#FFFFFF", role: "Headings & Copy" },
+    { name: "Muted Gray", hex: "#A7A2B5", role: "Labels & Metadata" },
+  ];
+
+  async function renderBrandKit() {
+    const res = await api("/api/admin/brand/assets");
+    const items = res.items || [];
+    const mediaAssets = items.filter((a) => a.format !== "MD");
+
+    const previewClass = (name) => {
+      if (name.includes("light") || name.includes("mono-black")) return "asset-preview light";
+      if (name.includes("banner") || name.includes("promo") || name.includes("avatar-1024") || name.includes("avatar.webp")) return "asset-preview cover";
+      return "asset-preview";
+    };
+
+    els.tabContent.innerHTML = `
+      <div class="brand-hero">
+        <div class="brand-hero-copy">
+          <img src="/static/brand/luvora-logo-primary.svg" alt="Luvora AI primary logo" style="height:56px;width:auto;object-fit:contain;object-position:left;" />
+          <div class="brand-hero-tagline">Beyond Conversations. Intelligent Companionship.</div>
+          <div class="muted small">Official visual identity system · SVG vectors, transparent PNGs, 1024×1024 Telegram avatar, and optimized WebP banners.</div>
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Color System</h3>
+              <div class="card-sub">Click any swatch to copy its hex token.</div>
+            </div>
+            <button id="copy-grad-btn" class="btn ghost small-btn" type="button">Copy Gradient CSS</button>
+          </div>
+          <div class="swatch-grid">
+            ${BRAND_PALETTE.map((c) => `
+              <button type="button" class="swatch-card" data-copy-hex="${escapeHtml(c.hex)}">
+                <div class="swatch-chip" style="background:${escapeHtml(c.hex)};"></div>
+                <div class="swatch-name">${escapeHtml(c.name)}</div>
+                <div class="swatch-hex">${escapeHtml(c.hex)} · ${escapeHtml(c.role)}</div>
+              </button>`).join("")}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Typography System</h3></div>
+          <div class="type-specimen">
+            <div class="type-row">
+              <div style="font-family:var(--font-display);font-size:28px;font-weight:800;letter-spacing:0.06em;">LUVORA <span class="brand-ai">AI</span></div>
+              <div class="muted small mono">Plus Jakarta Sans · 700 / 800 · Display &amp; Wordmark</div>
+            </div>
+            <div class="type-row">
+              <div style="font-family:var(--font-body);font-size:15px;font-weight:500;">Thoughtful, expressive AI companions designed for natural daily conversations.</div>
+              <div class="muted small mono">Manrope · 400 / 500 / 600 · UI &amp; Body Copy</div>
+            </div>
+            <div class="type-row">
+              <div class="mono" style="font-size:16px;font-weight:600;">1,240 ms · 768 ctx · 5.8 GB RAM · 99.9%</div>
+              <div class="muted small mono">JetBrains Mono · tabular-nums · Metrics &amp; Tables</div>
+            </div>
+          </div>
+          <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <span class="muted small">Complete usage guide</span>
+            <a class="btn secondary small-btn" href="/static/brand/BRAND_GUIDELINES.md" target="_blank" rel="noopener">Open BRAND_GUIDELINES.md</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Verified Exported Assets</h3>
+            <div class="card-sub">Served live from <span class="mono">/static/brand/</span> (mirrored from <span class="mono">luvora-ai/brand/</span>).</div>
+          </div>
+          <span class="muted small mono">${mediaAssets.length} file(s)</span>
+        </div>
+        <div class="asset-grid">
+          ${mediaAssets.map((a) => `
+            <div class="asset-card">
+              <div class="${previewClass(a.name)}">
+                <img src="${escapeHtml(a.url)}" alt="${escapeHtml(a.name)}" loading="lazy" />
+              </div>
+              <div class="asset-meta">
+                <div style="min-width:0;">
+                  <div class="mono small truncate" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
+                  <div class="muted small mono">${escapeHtml(a.format)} · ${formatBytes(a.size_bytes)}</div>
+                </div>
+                <a class="btn ghost small-btn" href="${escapeHtml(a.url)}" download="${escapeHtml(a.name)}">Download</a>
+              </div>
+            </div>`).join("") || `<div class="empty-state">No brand assets found in /static/brand/.</div>`}
+        </div>
+      </div>
+    `;
+
+    els.tabContent.querySelectorAll("[data-copy-hex]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copyHex);
+          toast(`Copied ${btn.dataset.copyHex}`, "ok");
+        } catch {
+          toast(`Hex: ${btn.dataset.copyHex}`, "ok");
+        }
+      });
+    });
+    document.getElementById("copy-grad-btn").addEventListener("click", async () => {
+      const grad = "linear-gradient(135deg, #7654F6 0%, #A78BFA 52%, #F09BCB 100%)";
+      try {
+        await navigator.clipboard.writeText(grad);
+        toast("Copied Luvora primary gradient CSS.", "ok");
+      } catch {
+        toast(grad, "ok");
+      }
     });
   }
 
@@ -1386,7 +1690,10 @@
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Runtime Configuration</h3></div>
+          <div class="card-head">
+            <h3>Runtime Configuration</h3>
+            <button id="check-tg-btn" class="btn secondary small-btn" type="button">Check Telegram Bot</button>
+          </div>
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">Environment</span><span class="kv-val mono">${escapeHtml(cfg.app_env)}</span></div>
             <div class="kv-row"><span class="kv-key">Public URL</span><span class="kv-val mono small">${escapeHtml(cfg.public_base_url || "Polling mode")}</span></div>
@@ -1396,6 +1703,7 @@
             <div class="kv-row"><span class="kv-key">Ollama Host</span><span class="kv-val mono small">${escapeHtml(cfg.ollama_host)}</span></div>
             <div class="kv-row"><span class="kv-key">Database Records</span><span class="kv-val mono small">${diag.counts.users} users · ${diag.counts.messages} msgs · ${diag.counts.memories} mems</span></div>
           </div>
+          <div id="tg-status-out" style="margin-top:12px;"></div>
         </div>
       </div>
 
@@ -1443,7 +1751,51 @@
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Telegram Broadcast Announcement</h3>
+            <div class="card-sub">Send a rate-limited update to all active Telegram users (preview recipient count first).</div>
+          </div>
+        </div>
+        <form id="broadcast-form" class="form-stack">
+          <label class="field"><span>Announcement Message (3–1500 chars)</span>
+            <textarea name="message" minlength="3" maxlength="1500" placeholder="We just upgraded Mia, Alex, Sophia, Ryan & Luna with faster replies and new portraits! Try /characters to check them out." required></textarea>
+          </label>
+          <div class="quick-actions">
+            <button type="button" class="btn secondary" id="broadcast-preview-btn">Preview Recipient Count</button>
+            <button type="submit" class="btn primary" id="broadcast-send-btn">Send Announcement</button>
+          </div>
+        </form>
+        <div id="broadcast-status" class="muted small" style="margin-top:10px;"></div>
+      </div>
     `;
+
+    document.getElementById("check-tg-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const out = document.getElementById("tg-status-out");
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      try {
+        const res = await api("/api/admin/telegram/status", { method: "POST" });
+        if (!res.ok) {
+          out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Telegram API unreachable")}</div>`;
+        } else {
+          out.innerHTML = `
+            <div class="alert success">
+              Connected as <strong>@${escapeHtml(res.username || "bot")}</strong> · Mode: <span class="mono">${escapeHtml(res.mode)}</span> · Pending updates: <span class="mono">${res.pending_updates}</span>
+              ${res.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(res.webhook_url)}</div>` : ""}
+              ${res.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(res.last_error_message)}</div>` : ""}
+            </div>`;
+        }
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Check Telegram Bot";
+      }
+    });
 
     document.getElementById("create-backup-btn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
@@ -1457,6 +1809,54 @@
       } finally {
         btn.disabled = false;
       }
+    });
+
+    document.getElementById("broadcast-preview-btn").addEventListener("click", async () => {
+      const msg = document.querySelector('#broadcast-form [name="message"]').value.trim() || "Preview";
+      const out = document.getElementById("broadcast-status");
+      try {
+        const res = await api("/api/admin/telegram/broadcast", {
+          method: "POST",
+          body: JSON.stringify({ message: msg, dry_run: true }),
+        });
+        out.textContent = `Ready to deliver to ${res.recipients} active Telegram user(s).`;
+      } catch (err) {
+        out.textContent = err.message;
+      }
+    });
+
+    document.getElementById("broadcast-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = new FormData(e.target).get("message");
+      openModal(
+        "Confirm Broadcast",
+        `
+          <p class="soft" style="margin:0;">Send this message to all active Telegram users? This action is recorded in the audit log.</p>
+          <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="bc-cancel">Cancel</button>
+            <button type="button" class="btn primary" id="bc-confirm">Send Now</button>
+          </div>
+        `,
+        (body) => {
+          body.querySelector("#bc-cancel").addEventListener("click", closeModal);
+          body.querySelector("#bc-confirm").addEventListener("click", async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              const res = await api("/api/admin/telegram/broadcast", {
+                method: "POST",
+                body: JSON.stringify({ message: msg, dry_run: false }),
+              });
+              toast(`Broadcast sent to ${res.sent} user(s) (${res.failed} failed).`, "ok");
+              document.getElementById("broadcast-status").textContent = `Delivered: ${res.sent} · Failed: ${res.failed}`;
+              closeModal();
+            } catch (err) {
+              toast(err.message, "err");
+              ev.currentTarget.disabled = false;
+            }
+          });
+        }
+      );
     });
 
     document.getElementById("sys-settings-form").addEventListener("submit", async (e) => {
@@ -1475,6 +1875,23 @@
         renderSettings();
       } catch (err) {
         toast(err.message, "err");
+      }
+    });
+  }
+
+  let autoRefreshTimer = null;
+  const autoRefreshEl = document.getElementById("auto-refresh-select");
+  if (autoRefreshEl) {
+    autoRefreshEl.addEventListener("change", () => {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+      const ms = Number(autoRefreshEl.value || 0);
+      if (ms > 0) {
+        autoRefreshTimer = setInterval(() => {
+          if (state.admin && els.modalRoot.classList.contains("hidden")) {
+            loadTab(state.activeTab);
+          }
+        }, ms);
       }
     });
   }

@@ -77,6 +77,25 @@ def _register_from_update(db, update: Update):
     )
 
 
+def _resolve_avatar_file(avatar_url: str | None):
+    """Safely resolve a local avatar image file inside static/avatars or upload_dir."""
+    from pathlib import Path
+
+    if not avatar_url:
+        return None
+    if avatar_url.startswith("/static/avatars/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        root = (Path(__file__).resolve().parents[2] / "static" / "avatars").resolve()
+        candidate = (root / Path(avatar_url).name).resolve()
+        if str(candidate).startswith(str(root) + "/") and candidate.is_file():
+            return candidate
+    if avatar_url.startswith("/uploads/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        root = Path(get_settings().upload_dir).resolve()
+        candidate = (root / Path(avatar_url).name).resolve()
+        if str(candidate).startswith(str(root) + "/") and candidate.is_file():
+            return candidate
+    return None
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
@@ -84,36 +103,36 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user, _ = _register_from_update(db, update)
         active = get_active_character_for_user(db, user)
         char_name = active.name if active else "Mia"
+        avatar_path = _resolve_avatar_file(active.avatar_url if active else None)
         greeting = (
-            f"Welcome to Luvora AI!\n\n"
-            f"I host fictional, friendly AI companion characters running privately on a self-hosted local model. "
-            f"Every character is clearly an AI — never a real human.\n\n"
-            f"Currently selected: {char_name}\n"
-            f"Send a message anytime to chat, or use /menu to explore characters, memory, language, and settings."
+            f"Hey! Welcome to Luvora AI 😊\n\n"
+            f"You're currently paired with {char_name} — a warm, fictional AI companion running privately on our server (never a real human).\n\n"
+            f"Just say hello below, or tap a button to switch companions anytime."
         )
+    if avatar_path:
+        try:
+            with avatar_path.open("rb") as fh:
+                await update.effective_message.reply_photo(photo=fh, caption=greeting, reply_markup=main_reply_keyboard())
+            await update.effective_message.reply_text("Quick menu:", reply_markup=main_menu_keyboard())
+            return
+        except Exception:
+            pass
     await update.effective_message.reply_text(greeting, reply_markup=main_reply_keyboard())
-    await update.effective_message.reply_text("Quick navigation:", reply_markup=main_menu_keyboard())
+    await update.effective_message.reply_text("Quick menu:", reply_markup=main_menu_keyboard())
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
     text = (
-        "Luvora AI Commands\n\n"
-        "/start — Welcome & quick start\n"
-        "/menu — Interactive navigation menu\n"
-        "/characters — Browse AI companion characters\n"
-        "/select <name> — Switch active character (e.g. /select alex)\n"
-        "/profile — Your account, active character & quota\n"
-        "/memory — View, toggle, or delete saved memories\n"
-        "/settings — Response length, language & memory preferences\n"
-        "/language — Switch English, Urdu, Roman Urdu, or Auto\n"
-        "/reset — Clear current character chat history\n"
-        "/privacy — Privacy summary, data export & account deletion\n"
-        "/subscribe — View Free & Premium plans\n"
-        "/credits — Check your credit balance\n"
-        "/support — Contact support\n"
-        "/help — Show this guide"
+        "Quick Guide\n\n"
+        "/menu — Open buttons\n"
+        "/characters — Pick Mia, Alex, Sophia, Ryan or Luna\n"
+        "/profile — Your stats & daily quota\n"
+        "/memory — View or clear saved notes\n"
+        "/settings — Reply length & language\n"
+        "/reset — Start a fresh chat\n\n"
+        "Extra: /language · /privacy · /subscribe · /credits · /support"
     )
     await update.effective_message.reply_text(text, reply_markup=back_to_menu_keyboard())
 
@@ -121,7 +140,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
-    await update.effective_message.reply_text("Luvora AI Menu — choose an option below:", reply_markup=main_menu_keyboard())
+    await update.effective_message.reply_text("What would you like to do?", reply_markup=main_menu_keyboard())
 
 
 async def cmd_characters(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -168,7 +187,16 @@ async def cmd_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         user.selected_character_id = char.id
         welcome = char.welcome_message
         name = char.name
-    await update.effective_message.reply_text(f"Switched to {name}.\n\n{welcome}", reply_markup=back_to_menu_keyboard())
+        avatar_path = _resolve_avatar_file(char.avatar_url)
+    caption = f"Switched to {name}.\n\n{welcome}"
+    if avatar_path:
+        try:
+            with avatar_path.open("rb") as fh:
+                await update.effective_message.reply_photo(photo=fh, caption=caption, reply_markup=back_to_menu_keyboard())
+            return
+        except Exception:
+            pass
+    await update.effective_message.reply_text(caption, reply_markup=back_to_menu_keyboard())
 
 
 async def cmd_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -355,6 +383,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         "Memory": cmd_memory,
         "Settings": cmd_settings,
         "Credits": cmd_credits,
+        "Fresh Chat": cmd_reset,
         "Help": cmd_help,
     }
     if text in shortcuts:
@@ -591,15 +620,20 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 f"Tier: {char.tier.title()}\n\n"
                 f"{char.description}\n\n"
                 f"Interests: {char.interests}\n"
-                f"Languages: {char.language_preferences}\n\n"
-                "Note: This is a fictional AI character, not a real person."
+                "Note: Fictional AI character, not a real human."
             )
-            await query.edit_message_text(
-                details,
-                reply_markup=character_detail_keyboard(
-                    char, page=int(page_str), is_selected=(user.selected_character_id == char.id)
-                ),
+            markup = character_detail_keyboard(
+                char, page=int(page_str), is_selected=(user.selected_character_id == char.id)
             )
+            avatar_path = _resolve_avatar_file(char.avatar_url)
+            if avatar_path and query.message:
+                try:
+                    with avatar_path.open("rb") as fh:
+                        await query.message.reply_photo(photo=fh, caption=details, reply_markup=markup)
+                    return
+                except Exception:
+                    pass
+            await query.edit_message_text(details, reply_markup=markup)
             return
 
         if data.startswith("char:select:"):
@@ -616,10 +650,11 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 )
                 return
             user.selected_character_id = char.id
-            await query.edit_message_text(
-                f"Active character updated to {char.name}.\n\n{char.welcome_message}",
-                reply_markup=back_to_menu_keyboard(),
-            )
+            msg_text = f"Active character updated to {char.name}.\n\n{char.welcome_message}"
+            if query.message and query.message.photo:
+                await query.message.reply_text(msg_text, reply_markup=back_to_menu_keyboard())
+            else:
+                await query.edit_message_text(msg_text, reply_markup=back_to_menu_keyboard())
             return
 
         if data == "menu:profile":

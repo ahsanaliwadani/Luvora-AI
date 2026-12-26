@@ -47,20 +47,13 @@ BOT_DESCRIPTION = (
 )
 
 BOT_COMMANDS = [
-    BotCommand("start", "Welcome and quick start"),
-    BotCommand("menu", "Open navigation menu"),
-    BotCommand("characters", "Browse AI characters"),
-    BotCommand("select", "Switch active character"),
-    BotCommand("profile", "View account profile and quota"),
-    BotCommand("memory", "Inspect or manage saved memory"),
-    BotCommand("settings", "Response mode and preferences"),
-    BotCommand("language", "Choose English, Urdu, or Roman Urdu"),
-    BotCommand("reset", "Reset current character chat"),
-    BotCommand("privacy", "Privacy, export, and account deletion"),
-    BotCommand("subscribe", "View Free and Premium plans"),
-    BotCommand("credits", "Check credit balance"),
-    BotCommand("support", "Contact support"),
-    BotCommand("help", "Command reference"),
+    BotCommand("menu", "Quick menu"),
+    BotCommand("characters", "Pick your companion"),
+    BotCommand("profile", "Your profile & quota"),
+    BotCommand("memory", "Saved notes"),
+    BotCommand("settings", "Speed, tone & language"),
+    BotCommand("reset", "Start a fresh chat"),
+    BotCommand("help", "Quick guide"),
 ]
 
 

@@ -58,7 +58,7 @@ def language_display_name(code: str) -> str:
 
 def language_instruction(code: str) -> str:
     if code == "ur":
-        return "Reply naturally in Urdu (Nastaliq script, Arabic alphabet). Keep wording warm, clear, and respectful."
+        return "Reply naturally in Urdu (Nastaliq script, Arabic alphabet). Keep wording warm, expressive, and clear."
     if code == "roman_ur":
-        return "Reply naturally in Roman Urdu (Urdu written with English letters, e.g., 'Main theek hoon, aap sunayein!'). Keep it friendly and clear."
-    return "Reply naturally in clear, friendly English."
+        return "Reply in natural everyday Roman Urdu (Urdu in English letters, like texting a close friend, e.g., 'Hey! Kaise ho? Aaj ka din kaisa raha?')."
+    return "Reply naturally in warm, conversational English."

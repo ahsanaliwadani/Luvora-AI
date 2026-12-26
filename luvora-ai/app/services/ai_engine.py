@@ -309,9 +309,13 @@ class OllamaAIEngine:
                 "options": {
                     "temperature": self.temperature,
                     "top_p": self.top_p,
+                    "top_k": 30,
+                    "repeat_penalty": 1.12,
+                    "num_batch": 128,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,
                     "num_thread": self._effective_threads(),
+                    "stop": ["\nUser:", "\nAssistant:", "<|im_end|>"],
                 },
             }
 

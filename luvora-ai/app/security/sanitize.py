@@ -75,11 +75,28 @@ def redact_secrets(text: str) -> str:
     return cleaned
 
 
+# Verbatim robotic support-bot clichés trimmed softly from small local model outputs
+_ROBOTIC_PREFIX_RE = re.compile(
+    r"^(?:as an ai(?: language model)?[,.!\s]+|certainly[!.,\s]+|of course[!.,\s]+(?=(?:i|here)))",
+    re.IGNORECASE,
+)
+_ROBOTIC_TAIL_RE = re.compile(
+    r"(?:\s*(?:how (?:can|may) i (?:help|assist) you(?: today)?|what can i (?:help|assist) you with(?: today)?|is there anything else i can (?:help|assist)(?: you)? with(?: today)?|feel free to ask(?: if you have any questions)?|let me know if you need anything else)[?!.\s]*)+$",
+    re.IGNORECASE,
+)
+
+
 def sanitize_model_output(text: str) -> str:
-    """Scrub accidental credentials or LLM control tags from generated replies."""
+    """Scrub accidental credentials, LLM control tags, and robotic support-bot clichés from replies."""
     cleaned = redact_secrets(strip_invisible_chars(text or ""))
-    cleaned = _CONTROL_TAG_RE.sub("", cleaned)
-    return cleaned.strip()
+    cleaned = _CONTROL_TAG_RE.sub("", cleaned).strip()
+    candidate = _ROBOTIC_PREFIX_RE.sub("", cleaned).strip()
+    if candidate:
+        cleaned = candidate
+    trimmed = _ROBOTIC_TAIL_RE.sub("", cleaned).strip()
+    if trimmed:
+        cleaned = trimmed
+    return cleaned
 
 
 class SecretRedactingFilter(logging.Filter):

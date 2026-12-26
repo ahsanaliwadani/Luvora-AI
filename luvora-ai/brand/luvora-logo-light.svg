@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 128" width="1080" height="256" role="img" aria-label="Luvora AI Light Background Logo">
+  <defs>
+    <linearGradient id="lv-l-grad" x1="16" y1="20" x2="112" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B35EB"/>
+      <stop offset="52%" stop-color="#7654F6"/>
+      <stop offset="100%" stop-color="#D972B0"/>
+    </linearGradient>
+    <linearGradient id="lv-l-alt" x1="112" y1="20" x2="16" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D972B0"/>
+      <stop offset="50%" stop-color="#7654F6"/>
+      <stop offset="100%" stop-color="#5B35EB"/>
+    </linearGradient>
+  </defs>
+  <rect width="540" height="128" rx="18" fill="#FFFFFF"/>
+  <g transform="translate(22,8) scale(0.88)">
+    <path d="M64 102 C36 82, 18 66, 18 46 C18 30, 30 20, 44 20 C54 20, 61 26, 64 34 C59 44, 52 54, 48 64 C44 74, 52 88, 64 96 Z" fill="url(#lv-l-grad)"/>
+    <path d="M64 102 C92 82, 110 66, 110 46 C110 30, 98 20, 84 20 C74 20, 67 26, 64 34 C69 44, 76 54, 80 64 C84 74, 76 88, 64 96 Z" fill="url(#lv-l-alt)" fill-opacity="0.92"/>
+    <circle cx="64" cy="57" r="5.5" fill="#FFFFFF"/>
+  </g>
+  <text x="150" y="74" font-family="'Plus Jakarta Sans', 'Manrope', 'Liberation Sans', 'DejaVu Sans', system-ui, sans-serif" font-size="48" font-weight="700" letter-spacing="6.5" fill="#090811">LUVORA<tspan dx="18" font-family="'Manrope', 'Plus Jakarta Sans', 'Liberation Sans', system-ui, sans-serif" font-size="27" font-weight="600" letter-spacing="5" fill="#7654F6">AI</tspan></text>
+  <text x="152" y="99" font-family="'Manrope', 'Liberation Sans', system-ui, sans-serif" font-size="11.5" font-weight="500" letter-spacing="2.8" fill="#5D5670">BEYOND CONVERSATIONS</text>
+</svg>
