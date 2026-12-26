@@ -15,7 +15,7 @@ from app.database import check_database_health, get_db
 from app.schemas.api import HealthResponse
 from app.security.hashing import constant_time_equals
 from app.services.ai_engine import ai_engine
-from app.services.bot_registry import DUAL_BOT_KEYS
+from app.services.bot_registry import WEBHOOK_BOT_KEYS
 from app.telegram.bot import process_webhook_update
 
 logger = logging.getLogger(__name__)
@@ -119,7 +119,7 @@ async def telegram_bot_webhook(
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
 ) -> dict[str, bool]:
     normalized = bot_key.strip().lower()
-    if normalized not in DUAL_BOT_KEYS:
+    if normalized not in WEBHOOK_BOT_KEYS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown Telegram bot endpoint.")
     return await _handle_webhook_for_bot(normalized, request, x_telegram_bot_api_secret_token)
 

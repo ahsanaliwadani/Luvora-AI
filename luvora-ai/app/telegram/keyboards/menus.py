@@ -34,6 +34,10 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Memory", callback_data="menu:memory"),
             ],
             [
+                InlineKeyboardButton("Plans & Subscribe", callback_data="menu:subscribe"),
+                InlineKeyboardButton("Support Desk", callback_data="menu:support"),
+            ],
+            [
                 InlineKeyboardButton("Language", callback_data="menu:language"),
                 InlineKeyboardButton("Fresh Chat", callback_data="menu:reset_confirm"),
             ],

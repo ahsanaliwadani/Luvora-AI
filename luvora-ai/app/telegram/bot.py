@@ -51,6 +51,8 @@ BOT_COMMANDS = [
     BotCommand("vibe", "Switch Romantic / Playful / Deep vibe"),
     BotCommand("story", "Set our custom backstory"),
     BotCommand("characters", "Companion info or switch"),
+    BotCommand("subscribe", "Plans, Premium & Promo codes"),
+    BotCommand("support", "Help, tickets & billing desk"),
     BotCommand("profile", "Bond meter, stats & quota"),
     BotCommand("memory", "View or clear saved memories"),
     BotCommand("language", "English / Urdu / Roman Urdu"),
@@ -59,8 +61,49 @@ BOT_COMMANDS = [
     BotCommand("help", "Quick guide"),
 ]
 
+SUPPORT_COMMANDS = [
+    BotCommand("start", "Open Subscription & Support Desk"),
+    BotCommand("plans", "View Free & Premium plans"),
+    BotCommand("subscribe", "Upgrade plan / submit payment"),
+    BotCommand("redeem", "Redeem promo or gift code"),
+    BotCommand("status", "Check active plan & credits"),
+    BotCommand("ticket", "Open a support ticket"),
+    BotCommand("help", "Support & billing guide"),
+]
 
-def _attach_handlers(app: Application) -> None:
+
+def _attach_handlers(app: Application, bot_key: str = "default") -> None:
+    if bot_key == "support":
+        from app.telegram.handlers.support_bot import (
+            cmd_support_plans,
+            cmd_support_redeem,
+            cmd_support_start,
+            cmd_support_status,
+            cmd_support_ticket,
+            handle_support_callback,
+            handle_support_text,
+        )
+
+        support_map = {
+            "start": cmd_support_start,
+            "help": cmd_support_start,
+            "plans": cmd_support_plans,
+            "subscribe": cmd_support_plans,
+            "redeem": cmd_support_redeem,
+            "status": cmd_support_status,
+            "credits": cmd_support_status,
+            "ticket": cmd_support_ticket,
+            "support": cmd_support_ticket,
+        }
+        for name, handler in support_map.items():
+            app.add_handler(CommandHandler(name, handler))
+        app.add_handler(CallbackQueryHandler(handle_support_callback))
+        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_support_text))
+        app.add_error_handler(error_handler)
+        return
+
+    from app.telegram.handlers.commands import cmd_redeem
+
     command_map = {
         "start": cmd_start,
         "help": cmd_help,
@@ -74,6 +117,8 @@ def _attach_handlers(app: Application) -> None:
         "reset": cmd_reset,
         "privacy": cmd_privacy,
         "subscribe": cmd_subscribe,
+        "plans": cmd_subscribe,
+        "redeem": cmd_redeem,
         "credits": cmd_credits,
         "support": cmd_support,
         "vibe": cmd_vibe,
@@ -118,12 +163,12 @@ def build_telegram_application(bot_key: str | None = None) -> Application | None
     )
     app.bot_data["bot_key"] = key
     app.bot_data["bot_display_name"] = BOT_SPECS.get(key, BOT_SPECS["default"])["display_name"]
-    _attach_handlers(app)
+    _attach_handlers(app, bot_key=key)
     return app
 
 
 def build_all_telegram_applications(only_keys: list[str] | None = None) -> dict[str, Application]:
-    """Build independent Application instances for all configured bots (Alina, Ryan, or legacy)."""
+    """Build independent Application instances for all configured bots (Alina, Ryan, Support, or legacy)."""
     settings = get_settings()
     keys = only_keys if only_keys is not None else settings.configured_bot_keys()
     apps: dict[str, Application] = {}
@@ -139,8 +184,9 @@ async def register_bot_commands(app: Application, bot_key: str | None = None) ->
     """Auto-configure commands, bot profile descriptions, and persistent '/' menu button."""
     key = normalize_bot_key(bot_key or (app.bot_data or {}).get("bot_key"))
     spec = BOT_SPECS.get(key, BOT_SPECS["default"])
+    cmds = SUPPORT_COMMANDS if key == "support" else BOT_COMMANDS
     try:
-        await app.bot.set_my_commands(BOT_COMMANDS)
+        await app.bot.set_my_commands(cmds)
         await app.bot.set_my_short_description(short_description=spec["short_description"])
         await app.bot.set_my_description(description=spec["description"])
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
@@ -207,7 +253,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Luvora AI Telegram bot(s) in polling mode.")
     parser.add_argument(
         "--bot",
-        choices=["all", "alina", "ryan", "default"],
+        choices=["all", "alina", "ryan", "support", "default"],
         default="all",
         help="Run all configured bots simultaneously (default) or target a single bot.",
     )

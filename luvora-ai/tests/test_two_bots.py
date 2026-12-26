@@ -321,7 +321,7 @@ def test_roman_urdu_training_gender_agreement_and_mutual_intro_switch(db):
     )
     assert "kar rahi hoon" in p_alina.system_prompt
     assert "Ryan is another fictional AI character" in p_alina.system_prompt
-    assert "Playfully flirty" in p_alina.system_prompt
+    assert "Extra flirty" in p_alina.system_prompt
 
     p_ryan_no_intro = build_character_prompt(
         character=ryan,
@@ -384,5 +384,156 @@ def test_admin_new_bot_controls_and_test_chat_bot_key(client, db, monkeypatch):
     assert data["character"] == "Alina"
     assert data["detected_language"] == "roman_ur"
     assert "theek hoon" in data["reply"]
+
+
+def test_realtime_txt_training_upload_fetch_and_prompt_injection(client, db):
+    client.post(
+        "/api/admin/auth/bootstrap",
+        json={"username": "trainadmin", "email": "train@luvora.test", "password": "StrongPassword!123"},
+    )
+    csrf = client.get("/api/admin/auth/me").json()["csrf_token"]
+
+    txt_payload = (
+        b"User: Mood off hai yaar aaj\n"
+        b"Alina: Arey jaan idhar aao, kis baat pe mood off hai? Main hoon na tumhare paas!\n\n"
+        b"Alina loves late-night Kashmiri chai and rainy walks in Islamabad.\n"
+    )
+    up = client.post(
+        "/api/admin/training/upload",
+        data={"title": "Alina Urdu Vibes", "bot_key": "alina", "category": "dialogue", "priority": "8"},
+        files={"file": ("alina_vibes.txt", txt_payload, "text/plain")},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert up.status_code == 201
+    doc = up.json()
+    assert doc["chunk_count"] == 2
+    assert doc["bot_key"] == "alina"
+
+    # Real-time fetch should score and retrieve the dialogue pair immediately
+    fetch_resp = client.post(
+        "/api/admin/training/test-fetch",
+        json={"bot_key": "alina", "query": "Mood off hai aaj"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert fetch_resp.status_code == 200
+    f_data = fetch_resp.json()
+    assert len(f_data["matches"]) >= 1
+    assert f_data["matched_example"][0] == "Mood off hai yaar aaj"
+
+    # Prompt preview endpoint should inject the matched training pair without exceeding 4 messages
+    alina = get_character_by_slug(db, "alina")
+    assert alina is not None
+    preview = client.post(
+        f"/api/admin/characters/{alina.id}/preview-prompt",
+        json={"bot_key": "alina", "message": "Kashmiri chai pilao"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert preview.status_code == 200
+    p_data = preview.json()
+    assert any(m["document_title"] == "Alina Urdu Vibes" or m.get("title") == "Alina Urdu Vibes" for m in p_data["training_matches"])
+    assert "Kashmiri chai" in p_data["system_prompt"]
+    assert len(p_data["messages"]) == 4
+
+    # Toggle disable removes it from real-time matches immediately
+    toggled = client.patch(
+        f"/api/admin/training/documents/{doc['id']}",
+        json={"is_enabled": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert toggled.status_code == 200
+    assert toggled.json()["is_enabled"] is False
+    fetch_after = client.post(
+        "/api/admin/training/test-fetch",
+        json={"bot_key": "alina", "query": "Kashmiri chai"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert fetch_after.status_code == 200
+    assert fetch_after.json()["matches"] == []
+
+
+def test_subscription_orders_promo_codes_tickets_and_support_webhook(client, db):
+    from app.services.support_service import (
+        create_subscription_order,
+        create_support_ticket,
+        redeem_promo_code,
+    )
+    from app.services.usage_service import get_active_plan_for_user
+
+    client.post(
+        "/api/admin/auth/bootstrap",
+        json={"username": "billadmin", "email": "bill@luvora.test", "password": "StrongPassword!123"},
+    )
+    csrf = client.get("/api/admin/auth/me").json()["csrf_token"]
+
+    user, _ = get_or_register_telegram_user(db, telegram_user_id=88101, first_name="Bilal", bot_key="support")
+    db.commit()
+
+    # 1. Create a Promo Code via Admin API & redeem via service
+    promo_resp = client.post(
+        "/api/admin/billing/promos",
+        json={"code": "LUV30VIP", "reward_type": "plan_days", "plan_code": "premium", "days": 15, "credits_amount": 40, "max_uses": 5},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert promo_resp.status_code == 201
+    res = redeem_promo_code(db, user_id=user.id, raw_code="LUV30VIP")
+    db.commit()
+    assert "Premium" in res["summary"]
+    plan, _ = get_active_plan_for_user(db, user.id)
+    assert plan.code == "premium"
+
+    # Duplicate redemption by same user must fail cleanly
+    try:
+        redeem_promo_code(db, user_id=user.id, raw_code="LUV30VIP")
+        assert False, "Expected duplicate promo redemption rejection"
+    except ValueError as exc:
+        assert "already redeemed" in str(exc)
+
+    # 2. Submit a Payment Order & approve via Admin API
+    user2, _ = get_or_register_telegram_user(db, telegram_user_id=88102, first_name="Zara", bot_key="alina")
+    order = create_subscription_order(
+        db,
+        user_id=user2.id,
+        bot_key="support",
+        telegram_chat_id=88102,
+        plan_code="premium",
+        duration_days=30,
+        payment_method="easypaisa",
+        payment_reference="EasyPaisa TRX99881",
+    )
+    db.commit()
+
+    review = client.post(
+        f"/api/admin/billing/orders/{order.id}/review",
+        json={"decision": "approved", "duration_days": 30, "admin_note": "Verified!"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert review.status_code == 200
+    assert review.json()["status"] == "approved"
+    plan2, _ = get_active_plan_for_user(db, user2.id)
+    assert plan2.code == "premium"
+
+    # 3. Create Support Ticket & reply via Admin API
+    ticket = create_support_ticket(
+        db,
+        user_id=user2.id,
+        bot_key="support",
+        telegram_chat_id=88102,
+        subject="Support Desk",
+        message="Mera package kab active hoga?",
+    )
+    db.commit()
+    rep = client.post(
+        f"/api/admin/support/tickets/{ticket.id}/reply",
+        json={"admin_reply": "Aapka Premium package activate ho gaya hai!", "status": "replied"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rep.status_code == 200
+    assert rep.json()["status"] == "replied"
+    assert "activate" in rep.json()["admin_reply"]
+
+    # 4. Support webhook validation returns 503 when support bot app is not started in test env
+    wh = client.post("/api/telegram/webhook/support", json={"update_id": 1})
+    assert wh.status_code == 503
+
 
 

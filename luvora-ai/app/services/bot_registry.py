@@ -15,7 +15,9 @@ from app.models.user import UserPreference
 from app.services.relationship_service import normalize_dynamic_mode
 
 DUAL_BOT_KEYS: tuple[str, ...] = ("alina", "ryan")
-ALL_BOT_KEYS: tuple[str, ...] = ("alina", "ryan", "default")
+SUPPORT_BOT_KEY: str = "support"
+WEBHOOK_BOT_KEYS: tuple[str, ...] = ("alina", "ryan", "support")
+ALL_BOT_KEYS: tuple[str, ...] = ("alina", "ryan", "support", "default")
 
 BOT_SPECS: dict[str, dict[str, str]] = {
     "alina": {
@@ -47,6 +49,19 @@ BOT_SPECS: dict[str, dict[str, str]] = {
             "Talk to me naturally in English, Urdu, or Roman Urdu — zero robotic vibes, and your chats stay private with me.\n\n"
             "Want a sweet, cheerful girl companion too? Say hi to Alina (@Alina_GF_bot) — "
             "she runs her own completely separate bot and private memory!"
+        ),
+    },
+    "support": {
+        "key": "support",
+        "display_name": "Luvora Support",
+        "default_character_slug": "",
+        "gender": "all",
+        "peer_name": "Alina & Ryan",
+        "short_description": "Luvora AI Billing & Support Desk — Subscriptions, Promo Codes & Help.",
+        "description": (
+            "Welcome to Luvora AI Subscription & Support Desk 💎\n\n"
+            "Browse Premium plans, submit payment verification, redeem promo codes, or chat with support anytime.\n"
+            "Meet our AI companions: Alina (@Alina_GF_bot) & Ryan (@Ryan_love_Bot)!"
         ),
     },
     "default": {
@@ -126,7 +141,7 @@ def get_bot_runtime_config(db: Session, bot_key: str) -> dict[str, Any]:
 
 def save_bot_runtime_config(db: Session, bot_key: str, updates: dict[str, Any]) -> dict[str, Any]:
     key = normalize_bot_key(bot_key)
-    if key not in DUAL_BOT_KEYS and key != "default":
+    if key not in ALL_BOT_KEYS:
         raise ValueError("Invalid bot key.")
 
     current = get_bot_runtime_config(db, key)

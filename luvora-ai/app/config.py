@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     ryan_bot_username: str = ""
     ryan_webhook_path: str = "/api/telegram/webhook/ryan"
     ryan_webhook_secret_token: str = ""
+    support_bot_token: str = ""
+    support_bot_username: str = ""
+    support_webhook_path: str = "/api/telegram/webhook/support"
+    support_webhook_secret_token: str = ""
     telegram_bot_token: str = ""
     telegram_bot_username: str = ""
     telegram_mode: Literal["polling", "webhook"] = "polling"
@@ -125,6 +129,8 @@ class Settings(BaseSettings):
             return self.alina_bot_token.strip()
         if key == "ryan":
             return self.ryan_bot_token.strip()
+        if key == "support":
+            return self.support_bot_token.strip()
         return self.telegram_bot_token.strip()
 
     def bot_username_for(self, bot_key: str) -> str:
@@ -133,6 +139,8 @@ class Settings(BaseSettings):
             return self.alina_bot_username.strip().lstrip("@")
         if key == "ryan":
             return self.ryan_bot_username.strip().lstrip("@")
+        if key == "support":
+            return self.support_bot_username.strip().lstrip("@")
         return self.telegram_bot_username.strip().lstrip("@")
 
     def webhook_path_for(self, bot_key: str) -> str:
@@ -141,6 +149,8 @@ class Settings(BaseSettings):
             path = self.alina_webhook_path or "/api/telegram/webhook/alina"
         elif key == "ryan":
             path = self.ryan_webhook_path or "/api/telegram/webhook/ryan"
+        elif key == "support":
+            path = self.support_webhook_path or "/api/telegram/webhook/support"
         else:
             path = self.telegram_webhook_path or "/api/telegram/webhook"
         return path if path.startswith("/") else f"/{path}"
@@ -156,6 +166,8 @@ class Settings(BaseSettings):
             return self.alina_webhook_secret_token.strip()
         if key == "ryan" and self.ryan_webhook_secret_token.strip():
             return self.ryan_webhook_secret_token.strip()
+        if key == "support" and self.support_webhook_secret_token.strip():
+            return self.support_webhook_secret_token.strip()
         return self.webhook_secret_token.strip()
 
     def configured_bot_keys(self) -> list[str]:
@@ -164,13 +176,20 @@ class Settings(BaseSettings):
             keys.append("alina")
         if self.ryan_bot_token.strip():
             keys.append("ryan")
+        if self.support_bot_token.strip():
+            keys.append("support")
         if not keys and self.telegram_bot_token.strip():
             keys.append("default")
         return keys
 
     @property
     def any_telegram_configured(self) -> bool:
-        return bool(self.alina_bot_token.strip() or self.ryan_bot_token.strip() or self.telegram_bot_token.strip())
+        return bool(
+            self.alina_bot_token.strip()
+            or self.ryan_bot_token.strip()
+            or self.support_bot_token.strip()
+            or self.telegram_bot_token.strip()
+        )
 
     @property
     def webhook_full_url(self) -> str:

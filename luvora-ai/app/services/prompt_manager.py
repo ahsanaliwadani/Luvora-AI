@@ -196,6 +196,8 @@ def build_character_prompt(
     reply_tone: str = "natural",
     introduce_peer: bool = True,
     roman_urdu_boost: bool = True,
+    training_notes: str = "",
+    training_example: tuple[str, str] | None = None,
     max_context_chars: int = 2050,
     variation_nudge: bool = False,
 ) -> AssembledPrompt:
@@ -249,6 +251,8 @@ def build_character_prompt(
         sections.append(f"Direction: {character.system_instructions[:360]}")
     if bot_addon and bot_addon.strip():
         sections.append(f"Bot configuration note: {strip_invisible_chars(bot_addon.strip())[:240]}")
+    if training_notes and training_notes.strip():
+        sections.append(f"Trained knowledge & style notes: {strip_invisible_chars(training_notes.strip())[:380]}")
     if summary and summary.summary_text.strip():
         sections.append(f"Recent story context: {strip_invisible_chars(summary.summary_text.strip())[:220]}")
 
@@ -300,9 +304,9 @@ def build_character_prompt(
     kept_history.reverse()
 
     peer_question = any(k in clean_user_message.lower() for k in ("ryan", "alina", "intro"))
-    # Inject a matched 1-shot example when chat is fresh, on Roman Urdu turns, on emotional turns, or on peer questions
-    if not kept_history or detected_language == "roman_ur" or intent in {"supportive", "warm_friendly"} or peer_question:
-        ex = _select_matching_example(character, detected_language, intent, clean_user_message)
+    # Inject a matched 1-shot example when chat is fresh, on Roman Urdu turns, on emotional turns, on peer questions, or on live .txt match
+    if not kept_history or detected_language == "roman_ur" or intent in {"supportive", "warm_friendly"} or peer_question or training_example:
+        ex = training_example or _select_matching_example(character, detected_language, intent, clean_user_message)
         if ex and ex[0].lower() != clean_user_message.lower():
             chat_messages.append({"role": "user", "content": ex[0]})
             chat_messages.append({"role": "assistant", "content": ex[1]})

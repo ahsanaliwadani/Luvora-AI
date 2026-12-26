@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,8 @@ from app.models.admin import AdminSession, AdminUser, AuditLog, SystemSetting
 from app.models.billing import CreditTransaction, Plan, Subscription, UsageRecord
 from app.models.character import Character
 from app.models.conversation import Conversation, Message
+from app.models.support import PromoCode, SubscriptionOrder, SupportTicket
+from app.models.training import TrainingChunk, TrainingDocument
 from app.models.user import TelegramAccount, User
 from app.schemas.api import (
     AISettingsUpdateRequest,
@@ -208,19 +210,48 @@ async def get_overview(
             }
         )
 
+    pending_orders = db.scalar(select(func.count(SubscriptionOrder.id)).where(SubscriptionOrder.status == "pending")) or 0
+    open_tickets = db.scalar(select(func.count(SupportTicket.id)).where(SupportTicket.status == "open")) or 0
+    training_docs = db.scalar(select(func.count(TrainingDocument.id)).where(TrainingDocument.is_enabled.is_(True))) or 0
+    training_chunks = db.scalar(select(func.count(TrainingChunk.id)).where(TrainingChunk.is_enabled.is_(True))) or 0
+    training_hits = db.scalar(select(func.coalesce(func.sum(TrainingChunk.hit_count), 0))) or 0
+
+    sup_spec = BOT_SPECS["support"]
+    sup_cfg = get_bot_runtime_config(db, "support")
+    sup_stats = get_bot_stats(db, "support")
+    support_bot_summary = {
+        "bot_key": "support",
+        "display_name": sup_spec["display_name"],
+        "token_configured": bool(settings.bot_token_for("support")),
+        "username": settings.bot_username_for("support"),
+        "enabled": bool(sup_cfg.get("enabled", True)),
+        "running_in_app": "support" in tg_apps,
+        "webhook_path": settings.webhook_path_for("support"),
+        "stats": sup_stats,
+        "pending_orders": pending_orders,
+        "open_tickets": open_tickets,
+    }
+
     return {
         "total_users": total_users,
         "active_users_24h": active_users,
         "total_messages": total_messages,
         "today_messages": today_messages,
         "enabled_characters": enabled_characters,
+        "pending_orders": pending_orders,
+        "open_tickets": open_tickets,
+        "training_docs": training_docs,
+        "training_chunks": training_chunks,
+        "training_hits": int(training_hits),
         "database_status": "healthy" if db_ok else "error",
         "telegram_mode": settings.effective_telegram_mode,
         "telegram_configured": settings.any_telegram_configured,
         "alina_configured": bool(settings.alina_bot_token.strip()),
         "ryan_configured": bool(settings.ryan_bot_token.strip()),
+        "support_configured": bool(settings.support_bot_token.strip()),
         "webhook_url": settings.webhook_full_url if settings.effective_telegram_mode == "webhook" else "",
         "bots_summary": bots_summary,
+        "support_bot": support_bot_summary,
         "ai": ai_health,
     }
 
@@ -1202,7 +1233,17 @@ async def admin_test_chat(
         default_relationship_mode=dynamic_mode,
         memory_enabled=False,
     )
+    from app.services.training_service import retrieve_training_context
+
     detected_lang = detect_language(message, preferred=preferred_lang)
+    retrieved = retrieve_training_context(
+        db,
+        bot_key=bot_key if bot_key != "default" else "all",
+        query=message,
+        max_chunks=2,
+        max_chars=380,
+        record_hits=False,
+    )
     assembled = build_character_prompt(
         character=char,
         user=dummy_user,
@@ -1218,6 +1259,8 @@ async def admin_test_chat(
         reply_tone=str(bot_cfg.get("reply_tone") or "natural"),
         introduce_peer=bool(bot_cfg.get("introduce_peer", True)),
         roman_urdu_boost=bool(bot_cfg.get("roman_urdu_boost", True)),
+        training_notes=retrieved.notes_text,
+        training_example=retrieved.matched_example,
     )
     from app.services.conversation_service import _mode_max_tokens
 
@@ -1240,6 +1283,10 @@ async def admin_test_chat(
         "detected_language": detected_lang,
         "dynamic_mode": dynamic_mode,
         "character": char.name,
+        "training_matches": [
+            {"title": m.document_title, "score": m.score, "category": m.category, "content": m.content}
+            for m in retrieved.matches
+        ],
         "error_code": result.error_code,
     }
 
@@ -1728,11 +1775,32 @@ async def admin_list_bots(
             }
         )
 
+    sup_spec = BOT_SPECS["support"]
+    sup_cfg = get_bot_runtime_config(db, "support")
+    sup_stats = get_bot_stats(db, "support")
+    support_bot = {
+        "bot_key": "support",
+        "display_name": sup_spec["display_name"],
+        "gender": sup_spec["gender"],
+        "peer_name": sup_spec["peer_name"],
+        "short_description": sup_spec["short_description"],
+        "token_configured": bool(settings.bot_token_for("support")),
+        "configured_username": settings.bot_username_for("support"),
+        "mode": settings.effective_telegram_mode,
+        "webhook_path": settings.webhook_path_for("support"),
+        "expected_webhook_url": settings.webhook_full_url_for("support"),
+        "webhook_secret_configured": bool(settings.webhook_secret_for("support")),
+        "running_in_app": "support" in tg_apps,
+        "stats": sup_stats,
+        "config": sup_cfg,
+    }
+
     return {
         "telegram_mode": settings.effective_telegram_mode,
         "legacy_bot_configured": bool(settings.telegram_bot_token.strip()),
         "available_models": [m for m in model_options if m],
         "bots": bots,
+        "support_bot": support_bot,
     }
 
 
@@ -1891,7 +1959,18 @@ async def admin_preview_character_prompt(
         default_relationship_mode=dynamic_mode,
         memory_enabled=False,
     )
+    from app.services.training_service import retrieve_training_context
+
     detected_lang = detect_language(message, preferred=preferred_lang)
+    bot_k = str(body.get("bot_key", char.slug if char.slug in {"alina", "ryan"} else "all")).strip().lower()
+    retrieved = retrieve_training_context(
+        db,
+        bot_key=bot_k if bot_k in {"alina", "ryan", "support"} else "all",
+        query=message,
+        max_chunks=2,
+        max_chars=380,
+        record_hits=False,
+    )
     assembled = build_character_prompt(
         character=char,
         user=dummy_user,
@@ -1901,6 +1980,8 @@ async def admin_preview_character_prompt(
         user_message=message,
         detected_language=detected_lang,
         dynamic_mode_override=dynamic_mode,
+        training_notes=retrieved.notes_text,
+        training_example=retrieved.matched_example,
     )
     return {
         "character": char.name,
@@ -1911,6 +1992,10 @@ async def admin_preview_character_prompt(
         "estimated_tokens": assembled.estimated_tokens,
         "system_prompt": assembled.system_prompt,
         "messages": assembled.messages,
+        "training_matches": [
+            {"title": m.document_title, "score": m.score, "category": m.category, "content": m.content}
+            for m in retrieved.matches
+        ],
     }
 
 
@@ -2018,4 +2103,695 @@ async def admin_compare_characters(
         "response_mode": response_mode,
         "dynamic_mode": dynamic_mode,
         "results": results,
+    }
+
+
+# ==================== REAL-TIME .TXT TRAINING STUDIO ====================
+
+
+@router.get("/training/documents")
+def admin_list_training_documents(
+    bot_key: str = Query(default="all_filter"),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.training_service import VALID_TRAINING_BOTS, serialize_training_document
+
+    stmt = select(TrainingDocument).order_by(TrainingDocument.priority.desc(), TrainingDocument.created_at.desc())
+    clean_filter = bot_key.strip().lower()
+    if clean_filter in VALID_TRAINING_BOTS:
+        stmt = stmt.where(TrainingDocument.bot_key == clean_filter)
+    docs = list(db.scalars(stmt).all())
+    total_chunks = sum(int(d.chunk_count or 0) for d in docs)
+    total_hits = sum(sum(int(c.hit_count or 0) for c in (d.chunks or [])) for d in docs)
+    return {
+        "items": [serialize_training_document(d) for d in docs],
+        "summary": {
+            "total_documents": len(docs),
+            "enabled_documents": sum(1 for d in docs if d.is_enabled),
+            "total_chunks": total_chunks,
+            "total_hits": total_hits,
+        },
+    }
+
+
+@router.post("/training/upload", status_code=201)
+async def admin_upload_training_file(
+    request: Request,
+    file: UploadFile = File(...),
+    title: str = Form(default=""),
+    bot_key: str = Form(default="all"),
+    category: str = Form(default="dialogue"),
+    priority: int = Form(default=5),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.training_service import create_training_document, serialize_training_document
+
+    admin, session = auth
+    verify_csrf(request, session)
+
+    filename = (file.filename or "training.txt").strip()
+    lower_name = filename.lower()
+    if not lower_name.endswith((".txt", ".md", ".csv")):
+        raise HTTPException(status_code=400, detail="Only .txt, .md, and .csv training files are supported.")
+
+    max_bytes = 1_500_000  # 1.5 MB text limit
+    raw_bytes = await file.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail="Training file exceeds 1.5 MB limit.")
+
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raw_text = raw_bytes.decode("latin-1", errors="ignore")
+
+    try:
+        doc = create_training_document(
+            db,
+            title=title.strip() or Path(filename).stem.replace("_", " ").replace("-", " ").title(),
+            filename=filename,
+            raw_text=raw_text,
+            bot_key=bot_key,
+            category=category,
+            priority=priority,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action="training.file_uploaded",
+        actor_id=admin.id,
+        target_type="training_document",
+        target_id=doc.id,
+        details={"filename": doc.filename, "bot_key": doc.bot_key, "category": doc.category, "chunks": doc.chunk_count},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return serialize_training_document(doc)
+
+
+@router.post("/training/text", status_code=201)
+async def admin_create_training_from_text(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.training_service import create_training_document, serialize_training_document
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    raw_text = str(body.get("raw_text", ""))
+    if len(raw_text.encode("utf-8", errors="ignore")) > 500_000:
+        raise HTTPException(status_code=413, detail="Pasted training text exceeds 500 KB limit.")
+
+    try:
+        doc = create_training_document(
+            db,
+            title=str(body.get("title", "")).strip() or "Quick Training Note",
+            filename=str(body.get("filename", "")).strip() or "manual_training.txt",
+            raw_text=raw_text,
+            bot_key=str(body.get("bot_key", "all")),
+            category=str(body.get("category", "dialogue")),
+            priority=int(body.get("priority") or 5),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action="training.text_created",
+        actor_id=admin.id,
+        target_type="training_document",
+        target_id=doc.id,
+        details={"title": doc.title, "bot_key": doc.bot_key, "chunks": doc.chunk_count},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return serialize_training_document(doc)
+
+
+@router.get("/training/documents/{doc_id}/chunks")
+def admin_get_training_chunks(
+    doc_id: str,
+    limit: int = Query(default=100, ge=1, le=400),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    doc = db.get(TrainingDocument, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Training document not found.")
+    chunks = list(
+        db.scalars(
+            select(TrainingChunk)
+            .where(TrainingChunk.document_id == doc_id)
+            .order_by(TrainingChunk.chunk_index.asc())
+            .limit(limit)
+        ).all()
+    )
+    return {
+        "document": {
+            "id": doc.id,
+            "title": doc.title,
+            "filename": doc.filename,
+            "bot_key": doc.bot_key,
+            "category": doc.category,
+        },
+        "items": [
+            {
+                "id": ch.id,
+                "chunk_index": ch.chunk_index,
+                "user_prompt": ch.user_prompt,
+                "assistant_reply": ch.assistant_reply,
+                "content": ch.content,
+                "keywords": ch.keywords,
+                "hit_count": ch.hit_count,
+                "is_enabled": bool(ch.is_enabled),
+            }
+            for ch in chunks
+        ],
+    }
+
+
+@router.patch("/training/documents/{doc_id}")
+async def admin_update_training_document(
+    doc_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.training_service import VALID_TRAINING_BOTS, serialize_training_document, toggle_training_document
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    bot_key = body.get("bot_key")
+    if bot_key is not None and str(bot_key).strip().lower() not in VALID_TRAINING_BOTS:
+        raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, or support.")
+
+    doc = toggle_training_document(
+        db,
+        doc_id,
+        is_enabled=body.get("is_enabled") if "is_enabled" in body else None,
+        bot_key=str(bot_key).strip().lower() if bot_key is not None else None,
+        priority=int(body["priority"]) if "priority" in body and body["priority"] is not None else None,
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Training document not found.")
+
+    write_audit_log(
+        db,
+        action="training.document_updated",
+        actor_id=admin.id,
+        target_type="training_document",
+        target_id=doc.id,
+        details={"is_enabled": doc.is_enabled, "bot_key": doc.bot_key, "priority": doc.priority},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return serialize_training_document(doc)
+
+
+@router.delete("/training/documents/{doc_id}")
+def admin_delete_training_document(
+    doc_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    doc = db.get(TrainingDocument, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Training document not found.")
+    title = doc.title
+    db.delete(doc)
+    write_audit_log(
+        db,
+        action="training.document_deleted",
+        actor_id=admin.id,
+        target_type="training_document",
+        target_id=doc_id,
+        details={"title": title},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.post("/training/test-fetch")
+async def admin_test_training_fetch(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Dry-run real-time training retrieval for any message and bot without mutating hit counts."""
+    from app.services.training_service import retrieve_training_context
+
+    _, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    query = str(body.get("query", "")).strip()
+    bot_key = str(body.get("bot_key", "alina")).strip().lower()
+    if not query:
+        raise HTTPException(status_code=400, detail="Enter a test message to test real-time retrieval.")
+
+    retrieved = retrieve_training_context(
+        db,
+        bot_key=bot_key,
+        query=query,
+        max_chunks=4,
+        max_chars=900,
+        record_hits=False,
+    )
+    return {
+        "bot_key": bot_key,
+        "query": query,
+        "notes_text": retrieved.notes_text,
+        "matched_example": list(retrieved.matched_example) if retrieved.matched_example else None,
+        "matches": [
+            {
+                "chunk_id": m.chunk_id,
+                "document_id": m.document_id,
+                "document_title": m.document_title,
+                "bot_key": m.bot_key,
+                "category": m.category,
+                "score": m.score,
+                "user_prompt": m.user_prompt,
+                "assistant_reply": m.assistant_reply,
+                "content": m.content,
+            }
+            for m in retrieved.matches
+        ],
+    }
+
+
+# ==================== SUBSCRIPTIONS, PROMOS, BILLING & SUPPORT TICKETS ====================
+
+
+@router.post("/billing/plans", status_code=201)
+async def admin_create_plan(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    code = re.sub(r"[^a-z0-9_-]", "", str(body.get("code", "")).strip().lower())[:32]
+    name = str(body.get("name", "")).strip()[:80]
+    if not code or not name:
+        raise HTTPException(status_code=400, detail="Plan code and name are required.")
+    if db.scalar(select(Plan).where(Plan.code == code)):
+        raise HTTPException(status_code=409, detail="Plan code already exists.")
+
+    plan = Plan(
+        code=code,
+        name=name,
+        description=str(body.get("description", "")).strip()[:300],
+        daily_message_limit=max(1, min(50000, int(body.get("daily_message_limit") or 100))),
+        context_message_limit=max(2, min(40, int(body.get("context_message_limit") or 10))),
+        memory_item_limit=max(5, min(500, int(body.get("memory_item_limit") or 50))),
+        allow_premium_characters=bool(body.get("allow_premium_characters", True)),
+        monthly_credits=max(0, min(100000, int(body.get("monthly_credits") or 0))),
+        price_usd_cents=max(0, min(1000000, int(body.get("price_usd_cents") or 0))),
+        is_active=True,
+    )
+    db.add(plan)
+    db.flush()
+    write_audit_log(db, action="billing.plan_created", actor_id=admin.id, target_type="plan", target_id=plan.id, details={"code": plan.code})
+    db.commit()
+    return {
+        "id": plan.id,
+        "code": plan.code,
+        "name": plan.name,
+        "description": plan.description,
+        "daily_message_limit": plan.daily_message_limit,
+        "context_message_limit": plan.context_message_limit,
+        "memory_item_limit": plan.memory_item_limit,
+        "allow_premium_characters": plan.allow_premium_characters,
+        "monthly_credits": plan.monthly_credits,
+        "price_usd_cents": plan.price_usd_cents,
+    }
+
+
+@router.patch("/billing/plans/{plan_id}")
+async def admin_update_plan(
+    plan_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    plan = db.get(Plan, plan_id)
+    if not plan:
+        raise HTTPException(status_code=404, detail="Plan not found.")
+    body = await request.json()
+    if "name" in body and str(body["name"]).strip():
+        plan.name = str(body["name"]).strip()[:80]
+    if "description" in body:
+        plan.description = str(body["description"]).strip()[:300]
+    if "daily_message_limit" in body and body["daily_message_limit"] is not None:
+        plan.daily_message_limit = max(1, min(50000, int(body["daily_message_limit"])))
+    if "context_message_limit" in body and body["context_message_limit"] is not None:
+        plan.context_message_limit = max(2, min(40, int(body["context_message_limit"])))
+    if "memory_item_limit" in body and body["memory_item_limit"] is not None:
+        plan.memory_item_limit = max(5, min(500, int(body["memory_item_limit"])))
+    if "allow_premium_characters" in body:
+        plan.allow_premium_characters = bool(body["allow_premium_characters"])
+    if "monthly_credits" in body and body["monthly_credits"] is not None:
+        plan.monthly_credits = max(0, min(100000, int(body["monthly_credits"])))
+    if "price_usd_cents" in body and body["price_usd_cents"] is not None:
+        plan.price_usd_cents = max(0, min(1000000, int(body["price_usd_cents"])))
+
+    write_audit_log(db, action="billing.plan_updated", actor_id=admin.id, target_type="plan", target_id=plan.id, details={"code": plan.code})
+    db.commit()
+    return {
+        "id": plan.id,
+        "code": plan.code,
+        "name": plan.name,
+        "description": plan.description,
+        "daily_message_limit": plan.daily_message_limit,
+        "context_message_limit": plan.context_message_limit,
+        "memory_item_limit": plan.memory_item_limit,
+        "allow_premium_characters": plan.allow_premium_characters,
+        "monthly_credits": plan.monthly_credits,
+        "price_usd_cents": plan.price_usd_cents,
+    }
+
+
+@router.get("/billing/config")
+def admin_get_billing_config(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import get_billing_config
+
+    return get_billing_config(db)
+
+
+@router.patch("/billing/config")
+async def admin_update_billing_config(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import save_billing_config
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    saved = save_billing_config(db, body)
+    write_audit_log(db, action="billing.config_updated", actor_id=admin.id, target_type="system_settings", target_id="billing_config")
+    db.commit()
+    return saved
+
+
+@router.get("/billing/orders")
+def admin_list_subscription_orders(
+    status_filter: str = Query(default="all"),
+    limit: int = Query(default=60, ge=1, le=200),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(SubscriptionOrder).order_by(SubscriptionOrder.created_at.desc())
+    if status_filter in {"pending", "approved", "rejected"}:
+        stmt = stmt.where(SubscriptionOrder.status == status_filter)
+    orders = list(db.scalars(stmt.limit(limit)).all())
+    items = []
+    for o in orders:
+        u = db.get(User, o.user_id)
+        acct = u.telegram_account if u else None
+        items.append(
+            {
+                "id": o.id,
+                "user_id": o.user_id,
+                "user_name": u.display_name if u else "User",
+                "telegram_username": acct.username if acct else None,
+                "bot_key": o.bot_key,
+                "plan_code": o.plan_code,
+                "duration_days": o.duration_days,
+                "payment_method": o.payment_method,
+                "payment_reference": o.payment_reference,
+                "amount_label": o.amount_label,
+                "status": o.status,
+                "admin_note": o.admin_note,
+                "created_at": o.created_at.isoformat() if o.created_at else None,
+                "reviewed_at": o.reviewed_at.isoformat() if o.reviewed_at else None,
+            }
+        )
+    return {"items": items}
+
+
+@router.post("/billing/orders/{order_id}/review")
+async def admin_review_subscription_order(
+    order_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import notify_telegram_user, review_subscription_order
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    decision = str(body.get("decision", "")).strip().lower()
+    duration_days = body.get("duration_days")
+    admin_note = str(body.get("admin_note", "")).strip()
+
+    try:
+        order = review_subscription_order(
+            db,
+            order_id,
+            decision=decision,
+            duration_days=int(duration_days) if duration_days else None,
+            admin_note=admin_note,
+            actor_admin_id=admin.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    db.commit()
+
+    notify_msg = (
+        f"🎉 Subscription Activated!\nYour {order.plan_code.title()} plan is now active for {order.duration_days} day(s)."
+        + (f"\nNote: {order.admin_note}" if order.admin_note else "")
+        if order.status == "approved"
+        else f"⚠️ Payment request #{order.id[:8]} was not approved."
+        + (f"\nReason: {order.admin_note}" if order.admin_note else "\nContact support for help.")
+    )
+    notified = await notify_telegram_user(
+        request.app.state,
+        db,
+        user_id=order.user_id,
+        preferred_bot_key=order.bot_key,
+        fallback_chat_id=order.telegram_chat_id,
+        text=notify_msg,
+    )
+
+    return {
+        "id": order.id,
+        "status": order.status,
+        "plan_code": order.plan_code,
+        "duration_days": order.duration_days,
+        "notified": notified,
+    }
+
+
+@router.get("/billing/promos")
+def admin_list_promo_codes(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    promos = list(db.scalars(select(PromoCode).order_by(PromoCode.created_at.desc())).all())
+    return {
+        "items": [
+            {
+                "id": p.id,
+                "code": p.code,
+                "reward_type": p.reward_type,
+                "plan_code": p.plan_code,
+                "days": p.days,
+                "credits_amount": p.credits_amount,
+                "max_uses": p.max_uses,
+                "used_count": p.used_count,
+                "is_active": bool(p.is_active),
+                "note": p.note,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
+            }
+            for p in promos
+        ]
+    }
+
+
+@router.post("/billing/promos", status_code=201)
+async def admin_create_promo_code(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import re_clean_code
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    code = re_clean_code(str(body.get("code", "")))
+    if len(code) < 3:
+        raise HTTPException(status_code=400, detail="Promo code must be at least 3 characters.")
+    if db.scalar(select(PromoCode).where(PromoCode.code == code)):
+        raise HTTPException(status_code=409, detail="Promo code already exists.")
+
+    reward_type = str(body.get("reward_type", "plan_days")).strip().lower()
+    if reward_type not in {"plan_days", "credits"}:
+        reward_type = "plan_days"
+
+    promo = PromoCode(
+        code=code,
+        reward_type=reward_type,
+        plan_code=str(body.get("plan_code", "premium")).strip().lower() or "premium",
+        days=max(1, min(365, int(body.get("days") or 30))),
+        credits_amount=max(0, min(100000, int(body.get("credits_amount") or 0))),
+        max_uses=max(1, min(100000, int(body.get("max_uses") or 25))),
+        is_active=True,
+        note=str(body.get("note", "")).strip()[:180],
+    )
+    db.add(promo)
+    db.flush()
+    write_audit_log(db, action="billing.promo_created", actor_id=admin.id, target_type="promo_code", target_id=promo.id, details={"code": promo.code})
+    db.commit()
+    return {
+        "id": promo.id,
+        "code": promo.code,
+        "reward_type": promo.reward_type,
+        "plan_code": promo.plan_code,
+        "days": promo.days,
+        "credits_amount": promo.credits_amount,
+        "max_uses": promo.max_uses,
+        "used_count": promo.used_count,
+        "is_active": promo.is_active,
+        "note": promo.note,
+    }
+
+
+@router.patch("/billing/promos/{promo_id}")
+async def admin_update_promo_code(
+    promo_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    promo = db.get(PromoCode, promo_id)
+    if not promo:
+        raise HTTPException(status_code=404, detail="Promo code not found.")
+    body = await request.json()
+    if "is_active" in body:
+        promo.is_active = bool(body["is_active"])
+    if "max_uses" in body and body["max_uses"] is not None:
+        promo.max_uses = max(1, min(100000, int(body["max_uses"])))
+    write_audit_log(db, action="billing.promo_updated", actor_id=admin.id, target_type="promo_code", target_id=promo.id, details={"is_active": promo.is_active})
+    db.commit()
+    return {"id": promo.id, "is_active": bool(promo.is_active), "max_uses": promo.max_uses}
+
+
+@router.delete("/billing/promos/{promo_id}")
+def admin_delete_promo_code(
+    promo_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    promo = db.get(PromoCode, promo_id)
+    if not promo:
+        raise HTTPException(status_code=404, detail="Promo code not found.")
+    code = promo.code
+    db.delete(promo)
+    write_audit_log(db, action="billing.promo_deleted", actor_id=admin.id, target_type="promo_code", target_id=promo_id, details={"code": code})
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.get("/support/tickets")
+def admin_list_support_tickets(
+    status_filter: str = Query(default="all"),
+    limit: int = Query(default=60, ge=1, le=200),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(SupportTicket).order_by(SupportTicket.created_at.desc())
+    if status_filter in {"open", "replied", "closed"}:
+        stmt = stmt.where(SupportTicket.status == status_filter)
+    tickets = list(db.scalars(stmt.limit(limit)).all())
+    items = []
+    for t in tickets:
+        u = db.get(User, t.user_id)
+        acct = u.telegram_account if u else None
+        items.append(
+            {
+                "id": t.id,
+                "user_id": t.user_id,
+                "user_name": u.display_name if u else "User",
+                "telegram_username": acct.username if acct else None,
+                "bot_key": t.bot_key,
+                "subject": t.subject,
+                "message": t.message,
+                "status": t.status,
+                "admin_reply": t.admin_reply,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+        )
+    return {"items": items}
+
+
+@router.post("/support/tickets/{ticket_id}/reply")
+async def admin_reply_support_ticket(
+    ticket_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import notify_telegram_user, reply_support_ticket
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    reply_text = str(body.get("admin_reply", "")).strip()
+    ticket_status = str(body.get("status", "replied" if reply_text else "closed")).strip().lower()
+
+    try:
+        ticket = reply_support_ticket(
+            db,
+            ticket_id,
+            admin_reply=reply_text,
+            status=ticket_status,
+            actor_admin_id=admin.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    db.commit()
+
+    notified = False
+    if reply_text:
+        notified = await notify_telegram_user(
+            request.app.state,
+            db,
+            user_id=ticket.user_id,
+            preferred_bot_key=ticket.bot_key,
+            fallback_chat_id=ticket.telegram_chat_id,
+            text=f"🛟 Reply from Luvora AI Support (Ticket #{ticket.id[:8]}):\n\n{reply_text}",
+        )
+
+    return {
+        "id": ticket.id,
+        "status": ticket.status,
+        "admin_reply": ticket.admin_reply,
+        "notified": notified,
     }

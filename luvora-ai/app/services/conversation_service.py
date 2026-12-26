@@ -31,6 +31,7 @@ from app.services.memory_service import (
 )
 from app.services.prompt_manager import build_character_prompt, estimate_tokens
 from app.services.relationship_service import affection_stage_for_score, normalize_dynamic_mode, update_relationship_state
+from app.services.training_service import retrieve_training_context
 from app.services.usage_service import check_daily_quota, get_active_plan_for_user, record_usage
 
 _user_rate_limiter = SlidingWindowRateLimiter(max_requests=get_settings().rate_limit_per_user_per_minute, window_seconds=60)
@@ -425,6 +426,7 @@ async def handle_user_message(
     reply_tone = str(bot_cfg.get("reply_tone") or "natural")
     introduce_peer = bool(bot_cfg.get("introduce_peer", True))
     roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
+    trained = retrieve_training_context(db, bot_key=norm_bot, query=cleaned_text, record_hits=True)
 
     assembled = build_character_prompt(
         character=character,
@@ -441,6 +443,8 @@ async def handle_user_message(
         reply_tone=reply_tone,
         introduce_peer=introduce_peer,
         roman_urdu_boost=roman_urdu_boost,
+        training_notes=trained.notes_text,
+        training_example=trained.matched_example,
     )
 
     # Execute local AI inference — NEVER fabricate a reply on failure
@@ -478,6 +482,8 @@ async def handle_user_message(
             reply_tone=reply_tone,
             introduce_peer=introduce_peer,
             roman_urdu_boost=roman_urdu_boost,
+            training_notes=trained.notes_text,
+            training_example=trained.matched_example,
         )
         base_temp = float(bot_temp) if bot_temp is not None else engine.temperature
         retry_kwargs: dict = {

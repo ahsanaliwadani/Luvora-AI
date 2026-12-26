@@ -41,6 +41,16 @@ BOT_META = {
             "(My memories stay completely private and separate from Alina's bot.)"
         ),
     },
+    "support": {
+        "display_name": "Luvora Support",
+        "webhook_path": "/api/telegram/webhook/support",
+        "short_description": "Luvora AI Billing & Support Desk — Subscriptions, Promo Codes & Help.",
+        "description": (
+            "Welcome to Luvora AI Subscription & Support Desk 💎\n\n"
+            "Browse Premium plans, submit payment verification, redeem promo codes, or open a support ticket anytime.\n"
+            "Meet our AI companions: Alina (@Alina_GF_bot) & Ryan (@Ryan_love_Bot)!"
+        ),
+    },
     "default": {
         "display_name": "Luvora AI",
         "webhook_path": "/api/telegram/webhook",
@@ -58,12 +68,24 @@ BOT_COMMANDS = [
     {"command": "vibe", "description": "Switch Romantic / Playful / Deep vibe"},
     {"command": "story", "description": "Set our custom backstory"},
     {"command": "characters", "description": "Companion info or switch"},
+    {"command": "subscribe", "description": "Plans, Premium & Promo codes"},
+    {"command": "support", "description": "Help, tickets & billing desk"},
     {"command": "profile", "description": "Bond meter, stats & quota"},
     {"command": "memory", "description": "View or clear saved memories"},
     {"command": "language", "description": "English / Urdu / Roman Urdu"},
     {"command": "settings", "description": "Reply length & preferences"},
     {"command": "reset", "description": "Start a fresh chat"},
     {"command": "help", "description": "Quick guide"},
+]
+
+SUPPORT_COMMANDS = [
+    {"command": "start", "description": "Open Subscription & Support Desk"},
+    {"command": "plans", "description": "View Free & Premium plans"},
+    {"command": "subscribe", "description": "Upgrade plan / submit payment"},
+    {"command": "redeem", "description": "Redeem promo or gift code"},
+    {"command": "status", "description": "Check active plan & credits"},
+    {"command": "ticket", "description": "Open a support ticket"},
+    {"command": "help", "description": "Support & billing guide"},
 ]
 
 _TOKEN_RE = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b")
@@ -128,11 +150,12 @@ def _bootstrap_one(
     bot_username = me.get("username", "unknown")
     print(f"[{label}] Connected bot: @{bot_username} (id={me.get('id')})")
 
-    _tg_call(token, "setMyCommands", {"commands": BOT_COMMANDS})
+    cmds = SUPPORT_COMMANDS if bot_key == "support" else BOT_COMMANDS
+    _tg_call(token, "setMyCommands", {"commands": cmds})
     _tg_call(token, "setMyShortDescription", {"short_description": meta["short_description"]})
     _tg_call(token, "setMyDescription", {"description": meta["description"]})
     _tg_call(token, "setChatMenuButton", {"menu_button": {"type": "commands"}})
-    print(f"[{label}] Registered {len(BOT_COMMANDS)} commands, profile descriptions & menu button")
+    print(f"[{label}] Registered {len(cmds)} commands, profile descriptions & menu button")
 
     if mode == "webhook" and base_url.startswith("https://"):
         if not webhook_secret:
@@ -166,6 +189,7 @@ def main() -> int:
     targets: list[tuple[str, str, str, str]] = []
     alina_tok = _env_val(file_env, "ALINA_BOT_TOKEN")
     ryan_tok = _env_val(file_env, "RYAN_BOT_TOKEN")
+    support_tok = _env_val(file_env, "SUPPORT_BOT_TOKEN")
     legacy_tok = _env_val(file_env, "TELEGRAM_BOT_TOKEN")
 
     if alina_tok:
@@ -181,6 +205,13 @@ def main() -> int:
             ryan_tok,
             _env_val(file_env, "RYAN_WEBHOOK_PATH", BOT_META["ryan"]["webhook_path"]),
             _env_val(file_env, "RYAN_WEBHOOK_SECRET_TOKEN") or shared_secret,
+        ))
+    if support_tok:
+        targets.append((
+            "support",
+            support_tok,
+            _env_val(file_env, "SUPPORT_WEBHOOK_PATH", BOT_META["support"]["webhook_path"]),
+            _env_val(file_env, "SUPPORT_WEBHOOK_SECRET_TOKEN") or shared_secret,
         ))
     if not targets and legacy_tok:
         targets.append((

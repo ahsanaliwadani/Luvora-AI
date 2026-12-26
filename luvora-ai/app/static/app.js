@@ -21,6 +21,8 @@
     users: "Users",
     characters: "Characters",
     conversations: "Conversations",
+    training: "Training Studio",
+    billing: "Plans & Support",
     ai: "AI & System",
   };
 
@@ -356,6 +358,8 @@
       else if (tab === "users") await renderUsers();
       else if (tab === "characters") await renderCharacters();
       else if (tab === "conversations") await renderConversations();
+      else if (tab === "training") await renderTraining();
+      else if (tab === "billing") await renderBilling();
       else if (tab === "ai") await renderAI();
       stampUpdated();
     } catch (err) {
@@ -372,6 +376,7 @@
   function botLabel(key) {
     if (key === "alina") return "Alina Bot";
     if (key === "ryan") return "Ryan Bot";
+    if (key === "support") return "Support Bot";
     if (key === "all") return "Alina & Ryan";
     return "Default Bot";
   }
@@ -452,6 +457,41 @@
       <div class="card">
         <div class="card-head">
           <div>
+            <h3>Platform Operations &amp; Support Desk</h3>
+            <div class="card-sub">Live status for .txt Real-Time Training, Subscriptions, and Support Bot.</div>
+          </div>
+          <div class="row-actions">
+            <button class="btn secondary small-btn" id="qa-training" type="button">Upload .txt Training</button>
+            <button class="btn secondary small-btn" id="qa-billing" type="button">Subscriptions &amp; Support</button>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Pending Payment Orders</div>
+            <div class="kpi-value ${d.pending_orders > 0 ? "status-warn" : ""}">${d.pending_orders ?? 0}</div>
+            <div class="kpi-sub">Awaiting admin verification</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Open Support Tickets</div>
+            <div class="kpi-value ${d.open_tickets > 0 ? "status-err" : "status-ok"}">${d.open_tickets ?? 0}</div>
+            <div class="kpi-sub">${d.support_configured ? "Support Bot configured" : "Add SUPPORT_BOT_TOKEN in .env"}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Real-Time .txt Training</div>
+            <div class="kpi-value">${d.training_docs ?? 0} <span class="muted small" style="font-size:13px;font-weight:500;">files</span></div>
+            <div class="kpi-sub">${d.training_chunks ?? 0} chunks · ${d.training_hits ?? 0} live hits</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Support &amp; Billing Bot</div>
+            <div class="kpi-value ${d.support_configured ? (d.support_bot && d.support_bot.enabled ? "status-ok" : "status-warn") : "muted"}" style="font-size:20px;">${d.support_configured ? (d.support_bot && d.support_bot.enabled ? "Online" : "Paused") : "Not Set"}</div>
+            <div class="kpi-sub mono">${d.support_bot && d.support_bot.username ? `@${escapeHtml(d.support_bot.username)}` : "/api/telegram/webhook/support"}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
             <h3>Quick Actions</h3>
             <div class="card-sub">Essential day-to-day server controls.</div>
           </div>
@@ -504,6 +544,8 @@
 
     document.getElementById("qa-broadcast").addEventListener("click", () => switchTab("bots"));
     document.getElementById("qa-manage-bots").addEventListener("click", () => switchTab("bots"));
+    document.getElementById("qa-training").addEventListener("click", () => switchTab("training"));
+    document.getElementById("qa-billing").addEventListener("click", () => switchTab("billing"));
     document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
 
     els.tabContent.querySelectorAll("[data-toggle-bot]").forEach((btn) => {
@@ -817,6 +859,54 @@
           `;
         }).join("")}
       </div>
+
+      ${(() => {
+        const sb = data.support_bot;
+        if (!sb) return "";
+        const scfg = sb.config || {};
+        return `
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Dedicated Subscription &amp; Support Bot</h3>
+                <div class="card-sub mono">${sb.configured_username ? `@${escapeHtml(sb.configured_username)}` : "Set SUPPORT_BOT_TOKEN in .env"} · <span class="${sb.token_configured ? "status-ok" : "status-warn"}">${sb.token_configured ? "Token Ready" : "Token Missing"}</span> · ${escapeHtml(sb.webhook_path)}</div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn secondary small-btn" id="goto-billing-btn">Open Orders &amp; Tickets</button>
+                <button type="button" class="btn ghost small-btn" data-bot-check="support">Check Telegram</button>
+              </div>
+            </div>
+            <div id="bot-probe-support" style="margin-bottom:10px;"></div>
+            <form id="support-bot-config-form" class="form-stack">
+              <div class="switch-grid">
+                ${switchCardHtml({
+                  name: "enabled",
+                  title: "Support Bot Active",
+                  desc: "Serve /plans, /subscribe, /redeem, /ticket & FAQ replies",
+                  checked: scfg.enabled !== false,
+                })}
+                ${switchCardHtml({
+                  name: "roman_urdu_boost",
+                  title: "Roman Urdu FAQ Support",
+                  desc: "Reply in friendly Pakistani Roman Urdu when user asks in Roman Urdu",
+                  checked: scfg.roman_urdu_boost !== false,
+                })}
+              </div>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Custom Support /start Greeting</span>
+                  <textarea name="welcome_message" rows="2" maxlength="800" placeholder="Leave blank for default Subscription & Support Desk welcome...">${escapeHtml(scfg.welcome_message || "")}</textarea>
+                </label>
+                <label class="field">
+                  <span>Support AI Extra Instructions</span>
+                  <textarea name="system_prompt_addon" rows="2" maxlength="1000" placeholder="Optional instructions for answering user questions (payment numbers, SLA, etc.)...">${escapeHtml(scfg.system_prompt_addon || "")}</textarea>
+                </label>
+              </div>
+              <div><button type="submit" class="btn primary small-btn">Save Support Bot Settings</button></div>
+            </form>
+          </div>
+        `;
+      })()}
     `;
 
     // Broadcast target selector
@@ -1023,6 +1113,32 @@
         }
       });
     });
+
+    const gotoBilling = document.getElementById("goto-billing-btn");
+    if (gotoBilling) gotoBilling.addEventListener("click", () => switchTab("billing"));
+
+    const supBotForm = document.getElementById("support-bot-config-form");
+    if (supBotForm) {
+      supBotForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(supBotForm);
+        try {
+          await api("/api/admin/bots/support/config", {
+            method: "PATCH",
+            body: JSON.stringify({
+              enabled: supBotForm.querySelector('[name="enabled"]').checked,
+              roman_urdu_boost: supBotForm.querySelector('[name="roman_urdu_boost"]').checked,
+              welcome_message: String(fd.get("welcome_message") || "").trim(),
+              system_prompt_addon: String(fd.get("system_prompt_addon") || "").trim(),
+            }),
+          });
+          toast("Support Bot settings saved.", "ok");
+          renderBots();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
   }
 
   function openBotTestModal(bot) {
@@ -1131,7 +1247,13 @@
       status_filter: state.userStatus,
       limit: "100",
     });
-    const d = await api(`/api/admin/users?${params.toString()}`);
+    const [d, plansResp] = await Promise.all([
+      api(`/api/admin/users?${params.toString()}`),
+      api("/api/admin/billing/plans").catch(() => ({ items: [{ code: "free", name: "Free" }, { code: "premium", name: "Premium" }, { code: "admin", name: "Admin" }] })),
+    ]);
+    const planOpts = (plansResp.items && plansResp.items.length)
+      ? plansResp.items
+      : [{ code: "free", name: "Free" }, { code: "premium", name: "Premium" }, { code: "admin", name: "Admin" }];
 
     const rows = d.items.map((u) => `
       <tr>
@@ -1142,9 +1264,7 @@
         <td><span class="${statusClass(u.status)}">${escapeHtml(u.status)}</span></td>
         <td>
           <select class="table-select" data-plan-user="${escapeHtml(u.id)}" aria-label="Plan for ${escapeHtml(u.display_name || "user")}">
-            <option value="free" ${u.plan === "free" ? "selected" : ""}>Free</option>
-            <option value="premium" ${u.plan === "premium" ? "selected" : ""}>Premium</option>
-            <option value="admin" ${u.plan === "admin" ? "selected" : ""}>Admin</option>
+            ${planOpts.map((p) => `<option value="${escapeHtml(p.code)}" ${u.plan === p.code ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
           </select>
         </td>
         <td>
@@ -2674,6 +2794,771 @@
     } catch (err) {
       els.modalBody.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
     }
+  }
+
+  // ==================== REAL-TIME .TXT TRAINING STUDIO ====================
+  async function renderTraining() {
+    const data = await api("/api/admin/training/documents");
+    const docs = data.items || [];
+    const sum = data.summary || { total_documents: 0, enabled_documents: 0, total_chunks: 0, total_hits: 0 };
+
+    els.tabContent.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Uploaded Files</div><div class="kpi-value">${sum.total_documents}</div><div class="kpi-sub">${sum.enabled_documents} active in real time</div></div>
+        <div class="kpi-card"><div class="kpi-label">Indexed Snippets</div><div class="kpi-value">${sum.total_chunks}</div><div class="kpi-sub">Dialogue pairs &amp; knowledge chunks</div></div>
+        <div class="kpi-card"><div class="kpi-label">Real-Time Fetches</div><div class="kpi-value">${sum.total_hits}</div><div class="kpi-sub">Live matches injected into chats</div></div>
+        <div class="kpi-card"><div class="kpi-label">Supported Formats</div><div class="kpi-value" style="font-size:18px;">.TXT · .MD · .CSV</div><div class="kpi-sub">Zero restart required</div></div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Upload .txt Training File (Real-Time)</h3>
+              <div class="card-sub">Supports <span class="mono">User: / Alina: / Ryan: / Q: / A:</span> pairs or plain Roman Urdu &amp; English knowledge notes.</div>
+            </div>
+          </div>
+          <form id="training-upload-form" class="form-stack">
+            <label class="drop-zone" id="training-drop-zone" for="training-file-input">
+              <strong style="font-size:13.5px;">Click to choose a .txt / .md / .csv file or drag &amp; drop here</strong>
+              <span id="training-file-label" class="muted small">No file selected · Max 1.5 MB UTF-8</span>
+              <input id="training-file-input" type="file" name="file" accept=".txt,.md,.csv,text/plain" style="display:none;" />
+            </label>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Title (optional)</span>
+                <input name="title" placeholder="e.g. Alina Roman Urdu Romance Pack" />
+              </label>
+              <label class="field">
+                <span>Target Bot</span>
+                <select name="bot_key">
+                  <option value="all" selected>All Bots (Shared)</option>
+                  <option value="alina">Alina Bot Only</option>
+                  <option value="ryan">Ryan Bot Only</option>
+                  <option value="support">Support Bot FAQ</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Training Type</span>
+                <select name="category">
+                  <option value="dialogue" selected>Dialogue Examples (User / Bot)</option>
+                  <option value="style">Tone &amp; Slang Style Guide</option>
+                  <option value="knowledge">Companion Lore &amp; Facts</option>
+                  <option value="faq">Support &amp; Pricing FAQ</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Priority (1–10)</span>
+                <input type="number" name="priority" min="1" max="10" value="7" />
+              </label>
+            </div>
+            <button type="submit" class="btn primary" id="training-upload-btn">Upload &amp; Activate Immediately</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Quick Paste Training &amp; Live Fetch Tester</h3>
+              <div class="card-sub">Paste training lines directly or test what the bot fetches for any user message.</div>
+            </div>
+          </div>
+          <form id="training-paste-form" class="form-stack" style="margin-bottom:16px;">
+            <div class="form-grid-3">
+              <label class="field"><span>Title</span><input name="title" placeholder="Roman Urdu Lines" required /></label>
+              <label class="field"><span>Bot</span>
+                <select name="bot_key">
+                  <option value="alina">Alina Bot</option>
+                  <option value="ryan">Ryan Bot</option>
+                  <option value="all">All Bots</option>
+                  <option value="support">Support Bot</option>
+                </select>
+              </label>
+              <label class="field"><span>Type</span>
+                <select name="category">
+                  <option value="dialogue">Dialogue</option>
+                  <option value="style">Style</option>
+                  <option value="faq">FAQ</option>
+                  <option value="knowledge">Knowledge</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>Training Lines</span>
+              <textarea name="raw_text" rows="4" placeholder="User: Kya kar rahi ho jaan?&#10;Alina: Bas tumhara hi wait kar rahi thi, sunao din kaisa guzra?&#10;&#10;User: Mood off hai&#10;Alina: Arey idhar aao, kya hua? Sab choro mujhe batao..." required></textarea>
+            </label>
+            <button type="submit" class="btn secondary small-btn">Save Pasted Training</button>
+          </form>
+
+          <form id="training-test-form" class="form-stack" style="padding-top:12px;border-top:1px solid var(--border);">
+            <div style="font-weight:600;font-size:13px;">Test Real-Time Fetch</div>
+            <div class="inline-select-row">
+              <select name="bot_key" style="width:130px;flex-shrink:0;">
+                <option value="alina">Alina</option>
+                <option value="ryan">Ryan</option>
+                <option value="support">Support</option>
+              </select>
+              <input name="query" placeholder="Type message (e.g. mood off hai, payment info)..." required />
+              <button type="submit" class="btn primary small-btn">Test Fetch</button>
+            </div>
+            <div id="training-test-result"></div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Active Real-Time Training Library</h3>
+            <div class="card-sub">Toggle files on/off, inspect extracted chunks, or delete anytime — takes effect on the very next Telegram reply.</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Document</th>
+                <th>Target Bot</th>
+                <th>Type</th>
+                <th class="num">Priority</th>
+                <th class="num">Chunks</th>
+                <th class="num">Hits</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${docs.map((doc) => `
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">${escapeHtml(doc.title)}</div>
+                    <div class="muted small mono">${escapeHtml(doc.filename)} · ${formatBytes(doc.file_size_bytes)}</div>
+                  </td>
+                  <td><span class="badge-chip accent">${escapeHtml(botLabel(doc.bot_key))}</span></td>
+                  <td><span class="badge-chip">${escapeHtml(doc.category)}</span></td>
+                  <td class="num mono">${doc.priority}/10</td>
+                  <td class="num mono">${doc.chunk_count}</td>
+                  <td class="num mono">${doc.total_hits}</td>
+                  <td><span class="${doc.is_enabled ? "status-ok" : "status-err"}">${doc.is_enabled ? "Active" : "Paused"}</span></td>
+                  <td>
+                    <div class="row-actions">
+                      <button type="button" class="btn ghost small-btn" data-doc-chunks="${escapeHtml(doc.id)}">Chunks</button>
+                      <button type="button" class="btn secondary small-btn" data-doc-toggle="${escapeHtml(doc.id)}" data-doc-next="${!doc.is_enabled}">${doc.is_enabled ? "Pause" : "Enable"}</button>
+                      <button type="button" class="btn danger small-btn" data-doc-delete="${escapeHtml(doc.id)}" data-doc-title="${escapeHtml(doc.title)}">Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              `).join("") || `<tr><td colspan="8" class="empty-state">No .txt training files uploaded yet. Upload your first file above!</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const fileInput = document.getElementById("training-file-input");
+    const fileLabel = document.getElementById("training-file-label");
+    const dropZone = document.getElementById("training-drop-zone");
+
+    fileInput.addEventListener("change", () => {
+      const f = fileInput.files && fileInput.files[0];
+      fileLabel.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "No file selected · Max 1.5 MB UTF-8";
+    });
+    ["dragenter", "dragover"].forEach((ev) => {
+      dropZone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropZone.classList.add("dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      dropZone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropZone.classList.remove("dragover");
+      });
+    });
+    dropZone.addEventListener("drop", (e) => {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        fileInput.files = e.dataTransfer.files;
+        const f = e.dataTransfer.files[0];
+        fileLabel.textContent = `${f.name} (${formatBytes(f.size)})`;
+      }
+    });
+
+    document.getElementById("training-upload-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!fileInput.files || !fileInput.files[0]) {
+        toast("Please pick a .txt, .md, or .csv file first.", "err");
+        return;
+      }
+      const btn = document.getElementById("training-upload-btn");
+      btn.disabled = true;
+      btn.textContent = "Indexing...";
+      try {
+        const fd = new FormData(e.target);
+        const res = await api("/api/admin/training/upload", { method: "POST", body: fd });
+        toast(`Indexed '${res.title}' (${res.chunk_count} snippets) — active immediately!`, "ok");
+        renderTraining();
+      } catch (err) {
+        toast(err.message, "err");
+        btn.disabled = false;
+        btn.textContent = "Upload & Activate Immediately";
+      }
+    });
+
+    document.getElementById("training-paste-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await api("/api/admin/training/text", {
+          method: "POST",
+          body: JSON.stringify({
+            title: fd.get("title"),
+            bot_key: fd.get("bot_key"),
+            category: fd.get("category"),
+            raw_text: fd.get("raw_text"),
+          }),
+        });
+        toast(`Saved '${res.title}' (${res.chunk_count} chunks).`, "ok");
+        renderTraining();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("training-test-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const out = document.getElementById("training-test-result");
+      try {
+        const res = await api("/api/admin/training/test-fetch", {
+          method: "POST",
+          body: JSON.stringify({ bot_key: fd.get("bot_key"), query: fd.get("query") }),
+        });
+        if (!res.matches || !res.matches.length) {
+          out.innerHTML = `<div class="alert info">No matching training snippets found for that message yet.</div>`;
+        } else {
+          out.innerHTML = res.matches.map((m) => `
+            <div class="msg-item" style="margin-top:8px;">
+              <div class="msg-head">
+                <strong>${escapeHtml(m.document_title)} · ${escapeHtml(botLabel(m.bot_key))} (${escapeHtml(m.category)})</strong>
+                <span class="mono status-ok">Score ${m.score}</span>
+              </div>
+              <div class="msg-body">${escapeHtml(m.content)}</div>
+            </div>
+          `).join("");
+        }
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    els.tabContent.querySelectorAll("[data-doc-chunks]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        openModal("Training Snippets", `<div class="muted small">Loading chunks...</div>`);
+        try {
+          const d = await api(`/api/admin/training/documents/${btn.dataset.docChunks}/chunks`);
+          els.modalBody.innerHTML = `
+            <div class="muted small"><strong>${escapeHtml(d.document.title)}</strong> (${d.items.length} chunk(s))</div>
+            <div class="msg-list">
+              ${d.items.map((c) => `
+                <div class="msg-item">
+                  <div class="msg-head"><span>#${c.chunk_index + 1}</span><span class="mono">${c.hit_count} hits</span></div>
+                  <div class="msg-body">${escapeHtml(c.content)}</div>
+                </div>
+              `).join("") || `<div class="empty-state">No chunks found.</div>`}
+            </div>
+          `;
+        } catch (err) {
+          els.modalBody.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-doc-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/training/documents/${btn.dataset.docToggle}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_enabled: btn.dataset.docNext === "true" }),
+          });
+          toast("Training file status updated.", "ok");
+          renderTraining();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-doc-delete]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/training/documents/${btn.dataset.docDelete}`, { method: "DELETE" });
+          toast(`Deleted '${btn.dataset.docTitle}'.`, "ok");
+          renderTraining();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+  }
+
+  // ==================== SUBSCRIPTIONS, PROMOS & SUPPORT DESK ====================
+  async function renderBilling() {
+    const [plansResp, ordersResp, promosResp, ticketsResp, bCfg, botsResp] = await Promise.all([
+      api("/api/admin/billing/plans"),
+      api("/api/admin/billing/orders?limit=50"),
+      api("/api/admin/billing/promos"),
+      api("/api/admin/support/tickets?limit=50"),
+      api("/api/admin/billing/config"),
+      api("/api/admin/bots"),
+    ]);
+
+    const plans = plansResp.items || [];
+    const orders = ordersResp.items || [];
+    const promos = promosResp.items || [];
+    const tickets = ticketsResp.items || [];
+    const supBot = botsResp.support_bot || null;
+    const pendingOrders = orders.filter((o) => o.status === "pending").length;
+    const openTickets = tickets.filter((t) => t.status === "open").length;
+
+    els.tabContent.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Pending Orders</div><div class="kpi-value ${pendingOrders > 0 ? "status-warn" : "status-ok"}">${pendingOrders}</div><div class="kpi-sub">${orders.length} total order(s)</div></div>
+        <div class="kpi-card"><div class="kpi-label">Open Support Tickets</div><div class="kpi-value ${openTickets > 0 ? "status-err" : "status-ok"}">${openTickets}</div><div class="kpi-sub">${tickets.length} total ticket(s)</div></div>
+        <div class="kpi-card"><div class="kpi-label">Active Promo Codes</div><div class="kpi-value">${promos.filter((p) => p.is_active).length}</div><div class="kpi-sub">${promos.reduce((acc, p) => acc + Number(p.used_count || 0), 0)} total redemptions</div></div>
+        <div class="kpi-card"><div class="kpi-label">Support Bot Status</div><div class="kpi-value ${supBot && supBot.token_configured ? "status-ok" : "status-warn"}" style="font-size:20px;">${supBot && supBot.token_configured ? (supBot.config && supBot.config.enabled !== false ? "Online" : "Paused") : "Not Configured"}</div><div class="kpi-sub mono">${supBot && supBot.configured_username ? `@${escapeHtml(supBot.configured_username)}` : "Add SUPPORT_BOT_TOKEN"}</div></div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Subscription Payment Orders</h3>
+              <div class="card-sub">Approve or reject payment references sent via Telegram /subscribe or Support Bot — activates plans and notifies users automatically.</div>
+            </div>
+          </div>
+          <div class="queue-list">
+            ${orders.map((o) => `
+              <div class="queue-item">
+                <div class="queue-head">
+                  <div>
+                    <strong>${escapeHtml(o.user_name)}</strong>
+                    <span class="muted small mono">${o.telegram_username ? `@${escapeHtml(o.telegram_username)}` : ""} · ${escapeHtml(botLabel(o.bot_key))}</span>
+                    <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="mono">${escapeHtml(o.payment_method)}</span></div>
+                    <div class="muted small mono" style="margin-top:2px;">Ref: ${escapeHtml(o.payment_reference)}</div>
+                  </div>
+                  <span class="${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status)}</span>
+                </div>
+                ${o.status === "pending" ? `
+                  <div class="row-actions">
+                    <button type="button" class="btn primary small-btn" data-order-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}">Approve &amp; Activate</button>
+                    <button type="button" class="btn danger small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
+                  </div>
+                ` : (o.admin_note ? `<div class="muted small">Note: ${escapeHtml(o.admin_note)}</div>` : "")}
+              </div>
+            `).join("") || `<div class="empty-state">No subscription payment orders yet.</div>`}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>User Support Tickets Inbox</h3>
+              <div class="card-sub">Replies are pushed straight to the user's Telegram chat automatically.</div>
+            </div>
+          </div>
+          <div class="queue-list">
+            ${tickets.map((t) => `
+              <div class="queue-item">
+                <div class="queue-head">
+                  <div>
+                    <strong>${escapeHtml(t.user_name)}</strong>
+                    <span class="muted small mono">${t.telegram_username ? `@${escapeHtml(t.telegram_username)}` : ""} · ${escapeHtml(botLabel(t.bot_key))}</span>
+                    <div class="small" style="margin-top:4px;">${escapeHtml(t.message)}</div>
+                    ${t.admin_reply ? `<div class="small status-ok" style="margin-top:4px;">Reply: ${escapeHtml(t.admin_reply)}</div>` : ""}
+                  </div>
+                  <span class="${statusClass(t.status)} mono small">${escapeHtml(t.status)}</span>
+                </div>
+                <div class="row-actions">
+                  <button type="button" class="btn secondary small-btn" data-ticket-reply="${escapeHtml(t.id)}" data-ticket-user="${escapeHtml(t.user_name)}">Reply</button>
+                  ${t.status !== "closed" ? `<button type="button" class="btn ghost small-btn" data-ticket-close="${escapeHtml(t.id)}">Close</button>` : ""}
+                </div>
+              </div>
+            `).join("") || `<div class="empty-state">No support tickets submitted yet.</div>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Promo &amp; Redeem Codes</h3>
+              <div class="card-sub">Users redeem inside Telegram with <span class="mono">/redeem CODE</span> or button tap.</div>
+            </div>
+          </div>
+          <form id="promo-create-form" class="form-stack" style="margin-bottom:14px;">
+            <div class="form-grid-3">
+              <label class="field"><span>Code</span><input name="code" placeholder="LUVORA30" required /></label>
+              <label class="field"><span>Reward</span>
+                <select name="reward_type">
+                  <option value="plan_days" selected>Plan Days</option>
+                  <option value="credits">Bonus Credits</option>
+                </select>
+              </label>
+              <label class="field"><span>Plan</span>
+                <select name="plan_code">
+                  ${plans.filter((p) => p.code !== "admin").map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === "premium" ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+            <div class="form-grid-3">
+              <label class="field"><span>Days</span><input type="number" name="days" min="1" max="365" value="30" /></label>
+              <label class="field"><span>Bonus Credits</span><input type="number" name="credits_amount" min="0" max="50000" value="50" /></label>
+              <label class="field"><span>Max Uses</span><input type="number" name="max_uses" min="1" max="10000" value="25" /></label>
+            </div>
+            <button type="submit" class="btn primary small-btn">Create Promo Code</button>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Code</th><th>Reward</th><th class="num">Uses</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                ${promos.map((p) => `
+                  <tr>
+                    <td class="mono" style="font-weight:700;">${escapeHtml(p.code)}</td>
+                    <td class="small">${p.reward_type === "credits" ? `+${p.credits_amount} credits` : `${escapeHtml(p.plan_code)} (${p.days}d${p.credits_amount ? ` +${p.credits_amount}cr` : ""})`}</td>
+                    <td class="num mono">${p.used_count} / ${p.max_uses}</td>
+                    <td><span class="${p.is_active ? "status-ok" : "status-err"}">${p.is_active ? "Active" : "Paused"}</span></td>
+                    <td>
+                      <div class="row-actions">
+                        <button type="button" class="btn ghost small-btn" data-promo-toggle="${escapeHtml(p.id)}" data-promo-next="${!p.is_active}">${p.is_active ? "Pause" : "Activate"}</button>
+                        <button type="button" class="btn danger small-btn" data-promo-delete="${escapeHtml(p.id)}">Del</button>
+                      </div>
+                    </td>
+                  </tr>
+                `).join("") || `<tr><td colspan="5" class="empty-state">No promo codes created yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Payment Details &amp; Self-Serve Rules</h3>
+              <div class="card-sub">Shown in <span class="mono">/subscribe</span> on Alina, Ryan, and Support Bot.</div>
+            </div>
+          </div>
+          <form id="billing-config-form" class="form-stack">
+            <div class="form-grid-2">
+              <label class="field"><span>Currency Label</span><input name="currency_label" value="${escapeHtml(bCfg.currency_label || "USD / PKR")}" /></label>
+              <label class="field"><span>Default Order Days</span><input type="number" name="default_order_days" min="1" max="365" value="${bCfg.default_order_days || 30}" /></label>
+            </div>
+            <label class="field">
+              <span>Payment Instructions (EasyPaisa, JazzCash, Bank, USDT, etc.)</span>
+              <textarea name="payment_instructions" rows="3" maxlength="1500">${escapeHtml(bCfg.payment_instructions || "")}</textarea>
+            </label>
+            <label class="field">
+              <span>Support Welcome Message</span>
+              <textarea name="support_welcome" rows="2" maxlength="800">${escapeHtml(bCfg.support_welcome || "")}</textarea>
+            </label>
+            <div class="switch-grid">
+              ${switchCardHtml({ name: "allow_order_submissions", title: "Allow Payment Submissions", checked: bCfg.allow_order_submissions !== false })}
+              ${switchCardHtml({ name: "allow_promo_redemption", title: "Allow Promo Redemption", checked: bCfg.allow_promo_redemption !== false })}
+              ${switchCardHtml({ name: "allow_support_tickets", title: "Allow Support Tickets", checked: bCfg.allow_support_tickets !== false })}
+            </div>
+            <button type="submit" class="btn primary small-btn">Save Billing &amp; Support Settings</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Subscription Plans &amp; Limits</h3>
+            <div class="card-sub">Edit daily quotas, context depth, pricing, and monthly credit bonuses.</div>
+          </div>
+          <button type="button" class="btn primary small-btn" id="new-plan-btn">+ New Plan</button>
+        </div>
+        <div class="plan-grid">
+          ${plans.map((p) => `
+            <div class="plan-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <strong style="font-size:15px;">${escapeHtml(p.name)}</strong>
+                  <div class="muted small mono">${escapeHtml(p.code)}</div>
+                </div>
+                <strong class="mono">${p.price_usd_cents ? `$${(p.price_usd_cents / 100).toFixed(2)}` : "Free"}</strong>
+              </div>
+              <div class="muted small">${escapeHtml(p.description || "No description")}</div>
+              <div class="kv-list">
+                <div class="kv-row"><span class="kv-key">Daily Messages</span><span class="kv-val mono">${p.daily_message_limit}</span></div>
+                <div class="kv-row"><span class="kv-key">Monthly Credits</span><span class="kv-val mono">${p.monthly_credits}</span></div>
+                <div class="kv-row"><span class="kv-key">Premium Companions</span><span class="kv-val">${p.allow_premium_characters ? "Yes" : "No"}</span></div>
+              </div>
+              <button type="button" class="btn secondary small-btn" data-edit-plan="${escapeHtml(p.id)}">Edit Plan</button>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+
+    els.tabContent.querySelectorAll("[data-order-approve]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/admin/billing/orders/${btn.dataset.orderApprove}/review`, {
+            method: "POST",
+            body: JSON.stringify({ decision: "approved", duration_days: Number(btn.dataset.orderDays || 30) }),
+          });
+          toast(`Approved & activated!${res.notified ? " User notified on Telegram." : ""}`, "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-order-reject]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openModal(
+          "Reject Payment Order",
+          `
+            <form id="rej-form" class="form-stack">
+              <label class="field"><span>Reason (sent to user on Telegram)</span><input name="admin_note" value="Transaction reference could not be verified." required /></label>
+              <div class="modal-actions">
+                <button type="button" class="btn ghost" id="rej-cancel">Cancel</button>
+                <button type="submit" class="btn danger">Reject Order</button>
+              </div>
+            </form>
+          `,
+          (body) => {
+            body.querySelector("#rej-cancel").addEventListener("click", closeModal);
+            body.querySelector("#rej-form").addEventListener("submit", async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.target);
+              try {
+                await api(`/api/admin/billing/orders/${btn.dataset.orderReject}/review`, {
+                  method: "POST",
+                  body: JSON.stringify({ decision: "rejected", admin_note: fd.get("admin_note") }),
+                });
+                closeModal();
+                toast("Order rejected.", "ok");
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+          }
+        );
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-ticket-reply]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openModal(
+          `Reply to ${btn.dataset.ticketUser}`,
+          `
+            <form id="tk-reply-form" class="form-stack">
+              <label class="field"><span>Your Reply (delivered live on Telegram)</span><textarea name="admin_reply" rows="3" required placeholder="Hi! We checked your account..."></textarea></label>
+              <label class="field"><span>Ticket Status</span>
+                <select name="status">
+                  <option value="replied" selected>Replied</option>
+                  <option value="closed">Replied &amp; Close</option>
+                </select>
+              </label>
+              <div class="modal-actions">
+                <button type="button" class="btn ghost" id="tk-cancel">Cancel</button>
+                <button type="submit" class="btn primary">Send Reply</button>
+              </div>
+            </form>
+          `,
+          (body) => {
+            body.querySelector("#tk-cancel").addEventListener("click", closeModal);
+            body.querySelector("#tk-reply-form").addEventListener("submit", async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.target);
+              try {
+                const res = await api(`/api/admin/support/tickets/${btn.dataset.ticketReply}/reply`, {
+                  method: "POST",
+                  body: JSON.stringify({ admin_reply: fd.get("admin_reply"), status: fd.get("status") }),
+                });
+                closeModal();
+                toast(`Reply saved.${res.notified ? " User notified on Telegram." : ""}`, "ok");
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+          }
+        );
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-ticket-close]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/support/tickets/${btn.dataset.ticketClose}/reply`, {
+            method: "POST",
+            body: JSON.stringify({ status: "closed", admin_reply: "" }),
+          });
+          toast("Ticket closed.", "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    document.getElementById("promo-create-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/api/admin/billing/promos", {
+          method: "POST",
+          body: JSON.stringify({
+            code: fd.get("code"),
+            reward_type: fd.get("reward_type"),
+            plan_code: fd.get("plan_code"),
+            days: Number(fd.get("days") || 30),
+            credits_amount: Number(fd.get("credits_amount") || 0),
+            max_uses: Number(fd.get("max_uses") || 25),
+          }),
+        });
+        toast("Promo code created.", "ok");
+        renderBilling();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    els.tabContent.querySelectorAll("[data-promo-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/billing/promos/${btn.dataset.promoToggle}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_active: btn.dataset.promoNext === "true" }),
+          });
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-promo-delete]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/billing/promos/${btn.dataset.promoDelete}`, { method: "DELETE" });
+          toast("Promo deleted.", "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    document.getElementById("billing-config-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/api/admin/billing/config", {
+          method: "PATCH",
+          body: JSON.stringify({
+            currency_label: fd.get("currency_label"),
+            default_order_days: Number(fd.get("default_order_days") || 30),
+            payment_instructions: fd.get("payment_instructions"),
+            support_welcome: fd.get("support_welcome"),
+            allow_order_submissions: e.target.querySelector('[name="allow_order_submissions"]').checked,
+            allow_promo_redemption: e.target.querySelector('[name="allow_promo_redemption"]').checked,
+            allow_support_tickets: e.target.querySelector('[name="allow_support_tickets"]').checked,
+          }),
+        });
+        toast("Billing & Support configuration saved.", "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("new-plan-btn").addEventListener("click", () => openPlanEditorModal(null));
+    els.tabContent.querySelectorAll("[data-edit-plan]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const plan = plans.find((x) => x.id === btn.dataset.editPlan);
+        if (plan) openPlanEditorModal(plan);
+      });
+    });
+  }
+
+  function openPlanEditorModal(plan) {
+    const isEdit = Boolean(plan);
+    const p = plan || {
+      code: "vip",
+      name: "VIP Companion",
+      description: "Unlimited-feel daily chat & all premium personas",
+      daily_message_limit: 300,
+      context_message_limit: 12,
+      memory_item_limit: 80,
+      allow_premium_characters: true,
+      monthly_credits: 250,
+      price_usd_cents: 999,
+    };
+    openModal(
+      isEdit ? `Edit Plan — ${p.name}` : "Create New Plan",
+      `
+        <form id="plan-edit-form" class="form-stack">
+          <div class="form-grid-2">
+            <label class="field"><span>Plan Code</span><input name="code" value="${escapeHtml(p.code)}" ${isEdit ? "disabled" : "required"} /></label>
+            <label class="field"><span>Plan Name</span><input name="name" value="${escapeHtml(p.name)}" required /></label>
+          </div>
+          <label class="field"><span>Description</span><input name="description" value="${escapeHtml(p.description || "")}" /></label>
+          <div class="form-grid-3">
+            <label class="field"><span>Daily Limit</span><input type="number" name="daily_message_limit" min="1" value="${p.daily_message_limit}" /></label>
+            <label class="field"><span>Price (cents)</span><input type="number" name="price_usd_cents" min="0" value="${p.price_usd_cents}" /></label>
+            <label class="field"><span>Monthly Credits</span><input type="number" name="monthly_credits" min="0" value="${p.monthly_credits}" /></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field"><span>Memory Limit</span><input type="number" name="memory_item_limit" min="5" value="${p.memory_item_limit}" /></label>
+            <label class="field"><span>Context Depth</span><input type="number" name="context_message_limit" min="2" max="40" value="${p.context_message_limit}" /></label>
+          </div>
+          ${switchCardHtml({ name: "allow_premium_characters", title: "Unlock Premium Companions", checked: Boolean(p.allow_premium_characters) })}
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="plan-cancel">Cancel</button>
+            <button type="submit" class="btn primary">${isEdit ? "Save Plan" : "Create Plan"}</button>
+          </div>
+        </form>
+      `,
+      (body) => {
+        body.querySelector("#plan-cancel").addEventListener("click", closeModal);
+        body.querySelector("#plan-edit-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const payload = {
+            name: fd.get("name"),
+            description: fd.get("description"),
+            daily_message_limit: Number(fd.get("daily_message_limit")),
+            price_usd_cents: Number(fd.get("price_usd_cents")),
+            monthly_credits: Number(fd.get("monthly_credits")),
+            memory_item_limit: Number(fd.get("memory_item_limit")),
+            context_message_limit: Number(fd.get("context_message_limit")),
+            allow_premium_characters: body.querySelector('[name="allow_premium_characters"]').checked,
+          };
+          try {
+            if (isEdit) {
+              await api(`/api/admin/billing/plans/${p.id}`, { method: "PATCH", body: JSON.stringify(payload) });
+              toast("Plan updated.", "ok");
+            } else {
+              payload.code = fd.get("code");
+              await api("/api/admin/billing/plans", { method: "POST", body: JSON.stringify(payload) });
+              toast("New plan created.", "ok");
+            }
+            closeModal();
+            renderBilling();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    );
   }
 
   let autoRefreshTimer = null;

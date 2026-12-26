@@ -498,28 +498,112 @@ async def cmd_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.effective_message.reply_text(text, reply_markup=markup)
 
 
+def _build_subscribe_payload(db, user, *, bot_key: str) -> tuple[str, "InlineKeyboardMarkup"]:
+    from sqlalchemy import select
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    from app.models.billing import Plan
+    from app.services.support_service import get_billing_config
+
+    settings = get_settings()
+    billing_cfg = get_billing_config(db)
+    plans = list(db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.price_usd_cents.asc())).all())
+    active_plan, sub = get_active_plan_for_user(db, user.id)
+    expiry = sub.expires_at.strftime("%Y-%m-%d UTC") if sub and sub.expires_at else "Active"
+
+    lines = [
+        "💎 Luvora AI Plans & Subscriptions",
+        f"Your current plan: {active_plan.name} ({expiry}) · Credits: {user.credit_balance}\n",
+    ]
+    rows: list[list[InlineKeyboardButton]] = []
+    for p in plans:
+        if p.code == "admin":
+            continue
+        price = "Free" if p.price_usd_cents == 0 else f"${p.price_usd_cents / 100:.2f}"
+        lines.append(
+            f"• {p.name} — {price}\n"
+            f"  {p.daily_message_limit} msgs/day · {p.memory_item_limit} saved memories"
+            f"{' · All Premium Companions' if p.allow_premium_characters else ''}"
+        )
+        if p.code != "free" and billing_cfg.get("allow_order_submissions", True):
+            rows.append([InlineKeyboardButton(f"Activate {p.name} ({price})", callback_data=f"csub:buy:{p.code}")])
+
+    pay_note = str(billing_cfg.get("payment_instructions") or "").strip()
+    if pay_note:
+        lines.append(f"\n💳 Payment Info:\n{pay_note}")
+
+    support_u = (settings.support_bot_username or "").strip().lstrip("@")
+    if support_u:
+        lines.append(f"\nDirect Support & Billing Bot: @{support_u}")
+
+    row_actions: list[InlineKeyboardButton] = []
+    if billing_cfg.get("allow_promo_redemption", True):
+        row_actions.append(InlineKeyboardButton("Redeem Promo Code", callback_data="csub:redeem_prompt"))
+    if billing_cfg.get("allow_support_tickets", True):
+        row_actions.append(InlineKeyboardButton("Open Support Ticket", callback_data="csup:ticket_prompt"))
+    if row_actions:
+        rows.append(row_actions)
+    if support_u:
+        rows.append([InlineKeyboardButton(f"Open @{support_u}", url=f"https://t.me/{support_u}")])
+    rows.append([InlineKeyboardButton("← Back to Menu", callback_data="menu:home")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _build_support_payload(db) -> tuple[str, "InlineKeyboardMarkup"]:
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    from app.services.support_service import get_billing_config
+
+    settings = get_settings()
+    billing_cfg = get_billing_config(db)
+    support_u = (settings.support_bot_username or "").strip().lstrip("@")
+    lines = [
+        "🛟 Luvora AI Support Desk",
+        "",
+        str(billing_cfg.get("support_welcome") or "Need help with plans, credits, or technical questions?"),
+        f"\nOperator contact: {settings.support_contact}",
+    ]
+    if support_u:
+        lines.append(f"Dedicated Support & Subscription Bot: @{support_u}")
+    rows: list[list[InlineKeyboardButton]] = []
+    if billing_cfg.get("allow_support_tickets", True):
+        rows.append([InlineKeyboardButton("Open Support Ticket Here", callback_data="csup:ticket_prompt")])
+    rows.append([InlineKeyboardButton("View Plans & Subscribe", callback_data="menu:subscribe")])
+    if support_u:
+        rows.append([InlineKeyboardButton(f"Chat with @{support_u}", url=f"https://t.me/{support_u}")])
+    rows.append([InlineKeyboardButton("← Back to Menu", callback_data="menu:home")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
 async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
     bot_key = _bot_key(context)
     with session_scope() as db:
         user, _ = _register_from_update(db, update, bot_key=bot_key)
-        plan, sub = get_active_plan_for_user(db, user.id)
-        expiry = sub.expires_at.strftime("%Y-%m-%d UTC") if sub and sub.expires_at else "No expiry"
-    text = (
-        "Luvora AI Plans\n\n"
-        f"Your current plan: {plan.name} ({expiry})\n\n"
-        "Free Plan\n"
-        "• Daily message allowance (configured by admin, default 25/day)\n"
-        "• Access to free companions (Alina, Ryan, Mia, Sophia, Emma, Alex, Ethan)\n"
-        "• Standard context memory\n\n"
-        "Premium Plan\n"
-        "• Higher daily message allowance (default 120/day)\n"
-        "• Access to all companions including Luna and Daniel\n"
-        "• Extended context window where server RAM permits\n\n"
-        "Automated payment checkout is not enabled in v1. Contact /support for manual plan activation."
-    )
-    await update.effective_message.reply_text(text, reply_markup=back_to_menu_keyboard())
+        text, markup = _build_subscribe_payload(db, user, bot_key=bot_key)
+    await update.effective_message.reply_text(text, reply_markup=markup)
+
+
+async def cmd_redeem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.services.support_service import redeem_promo_code
+
+    bot_key = _bot_key(context)
+    arg_code = " ".join(context.args or []).strip()
+    if not arg_code:
+        context.user_data["companion_sub_state"] = "awaiting_promo"
+        await update.effective_message.reply_text(
+            "🎟️ Send your Promo / Voucher code in the next message (e.g. LUVORA30):",
+            reply_markup=back_to_menu_keyboard(),
+        )
+        return
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        try:
+            res = redeem_promo_code(db, user_id=user.id, raw_code=arg_code)
+            await update.effective_message.reply_text(f"✅ {res['summary']}", reply_markup=back_to_menu_keyboard())
+        except ValueError as exc:
+            await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=back_to_menu_keyboard())
 
 
 async def cmd_credits(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -543,11 +627,9 @@ async def cmd_credits(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def cmd_support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
-    settings = get_settings()
-    await update.effective_message.reply_text(
-        f"Need help with Luvora AI? Reach the server operator at {settings.support_contact}.",
-        reply_markup=back_to_menu_keyboard(),
-    )
+    with session_scope() as db:
+        text, markup = _build_support_payload(db)
+    await update.effective_message.reply_text(text, reply_markup=markup)
 
 
 async def _keep_typing_loop(bot, chat_id: int, stop_event: "asyncio.Event") -> None:
@@ -585,7 +667,66 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         "Help": cmd_help,
     }
     if text in shortcuts:
+        context.user_data.pop("companion_sub_state", None)
         await shortcuts[text](update, context)
+        return
+
+    comp_state = str(context.user_data.pop("companion_sub_state", "") or "")
+    if comp_state:
+        from app.services.support_service import (
+            create_subscription_order,
+            create_support_ticket,
+            get_billing_config,
+            redeem_promo_code,
+        )
+
+        bk = _bot_key(context)
+        cid = update.effective_chat.id
+        with session_scope() as db:
+            user, _ = _register_from_update(db, update, bot_key=bk)
+            try:
+                if comp_state == "awaiting_promo":
+                    res = redeem_promo_code(db, user_id=user.id, raw_code=text)
+                    await update.effective_message.reply_text(f"✅ {res['summary']}", reply_markup=back_to_menu_keyboard())
+                elif comp_state == "awaiting_ticket":
+                    ticket = create_support_ticket(
+                        db,
+                        user_id=user.id,
+                        bot_key=bk,
+                        telegram_chat_id=cid,
+                        subject=f"Ticket via {bk.title()} Bot",
+                        message=text,
+                    )
+                    await update.effective_message.reply_text(
+                        f"✅ Support Ticket #{ticket.id[:8]} sent! Admin will notify you here once replied.",
+                        reply_markup=back_to_menu_keyboard(),
+                    )
+                elif comp_state.startswith("awaiting_payment:"):
+                    plan_code = comp_state.split(":", 1)[1] or "premium"
+                    billing_cfg = get_billing_config(db)
+                    method = "manual"
+                    low = text.lower()
+                    for cand in ("easypaisa", "jazzcash", "sadapay", "nayapay", "bank", "usdt", "binance", "card"):
+                        if cand in low:
+                            method = cand
+                            break
+                    order = create_subscription_order(
+                        db,
+                        user_id=user.id,
+                        bot_key=bk,
+                        telegram_chat_id=cid,
+                        plan_code=plan_code,
+                        duration_days=int(billing_cfg.get("default_order_days") or 30),
+                        payment_method=method,
+                        payment_reference=text,
+                    )
+                    await update.effective_message.reply_text(
+                        f"✅ Payment request #{order.id[:8]} received for {order.plan_code.title()} ({order.duration_days}d). "
+                        "Admin verification will activate your plan automatically!",
+                        reply_markup=back_to_menu_keyboard(),
+                    )
+            except ValueError as exc:
+                await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=back_to_menu_keyboard())
         return
 
     from app.services.ai_engine import ai_engine
@@ -737,11 +878,19 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         if user.memory_enabled
                                         else []
                                     )
+                                    from app.services.training_service import retrieve_training_context
+
                                     effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
                                     bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
                                     reply_tone = str(bot_cfg.get("reply_tone") or "natural")
                                     introduce_peer = bool(bot_cfg.get("introduce_peer", True))
                                     roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
+                                    trained = retrieve_training_context(
+                                        db,
+                                        bot_key=bot_key,
+                                        query=cleaned_text,
+                                        record_hits=True,
+                                    )
                                     assembled = build_character_prompt(
                                         character=character,
                                         user=user,
@@ -757,6 +906,8 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         reply_tone=reply_tone,
                                         introduce_peer=introduce_peer,
                                         roman_urdu_boost=roman_urdu_boost,
+                                        training_notes=trained.notes_text,
+                                        training_example=trained.matched_example,
                                     )
                                     retry_assembled = build_character_prompt(
                                         character=character,
@@ -774,6 +925,8 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         reply_tone=reply_tone,
                                         introduce_peer=introduce_peer,
                                         roman_urdu_boost=roman_urdu_boost,
+                                        training_notes=trained.notes_text,
+                                        training_example=trained.matched_example,
                                     )
                                     prev_assistant_texts = [
                                         m.content
@@ -1152,9 +1305,45 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         if data == "menu:subscribe":
-            plan, _ = get_active_plan_for_user(db, user.id)
+            text, markup = _build_subscribe_payload(db, user, bot_key=bot_key)
+            await query.edit_message_text(text, reply_markup=markup)
+            return
+
+        if data == "menu:support":
+            text, markup = _build_support_payload(db)
+            await query.edit_message_text(text, reply_markup=markup)
+            return
+
+        if data.startswith("csub:buy:"):
+            from sqlalchemy import select
+            from app.models.billing import Plan
+            from app.services.support_service import get_billing_config
+
+            plan_code = data.split(":", 2)[2]
+            billing_cfg = get_billing_config(db)
+            plan = db.scalar(select(Plan).where(Plan.code == plan_code))
+            price_txt = f"${plan.price_usd_cents / 100:.2f}" if plan and plan.price_usd_cents else plan_code.title()
+            context.user_data["companion_sub_state"] = f"awaiting_payment:{plan_code}"
             await query.edit_message_text(
-                f"Current plan: {plan.name}\nCredits: {user.credit_balance}\nUse /subscribe for full plan comparison.",
+                f"💳 Activate {plan.name if plan else plan_code.title()} ({price_txt})\n\n"
+                f"{billing_cfg.get('payment_instructions', '')}\n\n"
+                "Send your Payment Method + Transaction ID in your next message (e.g. EasyPaisa TRX12345).",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
+
+        if data == "csub:redeem_prompt":
+            context.user_data["companion_sub_state"] = "awaiting_promo"
+            await query.edit_message_text(
+                "🎟️ Type and send your Promo / Voucher code in your next message:",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
+
+        if data == "csup:ticket_prompt":
+            context.user_data["companion_sub_state"] = "awaiting_ticket"
+            await query.edit_message_text(
+                "🎫 Write your support question or issue in your next message and we'll deliver it straight to the admin:",
                 reply_markup=back_to_menu_keyboard(),
             )
             return
