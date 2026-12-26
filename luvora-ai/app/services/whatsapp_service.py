@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -31,6 +32,27 @@ from app.services.support_service import (
 from app.services.usage_service import check_daily_quota, get_active_plan_for_user
 
 logger = logging.getLogger(__name__)
+
+# Persistent HTTP client pool to 127.0.0.1:3000 eliminates repeated TCP handshakes
+_WAHA_HTTP_CLIENT: httpx.AsyncClient | None = None
+_BG_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _get_waha_client() -> httpx.AsyncClient:
+    global _WAHA_HTTP_CLIENT
+    if _WAHA_HTTP_CLIENT is None or _WAHA_HTTP_CLIENT.is_closed:
+        _WAHA_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=3.0),
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+        )
+    return _WAHA_HTTP_CLIENT
+
+
+def _spawn_bg(coro: Any) -> None:
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
 
 # Anti-ban per-user sliding window limiter (default: max 15 replies/min per WhatsApp user)
 _WA_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
@@ -97,21 +119,21 @@ async def waha_send_text(chat_id: str, text: str) -> bool:
         "text": (text or "")[:4000],
     }
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{settings.waha_base_url}/api/sendText",
-                headers=_waha_headers(),
-                json=payload,
+        client = _get_waha_client()
+        resp = await client.post(
+            f"{settings.waha_base_url}/api/sendText",
+            headers=_waha_headers(),
+            json=payload,
+        )
+        if resp.status_code not in {200, 201}:
+            logger.warning(
+                "WAHA sendText rejected HTTP %s for %s: %s",
+                resp.status_code,
+                chat_id[-12:],
+                redact_secrets((resp.text or "")[:200]),
             )
-            if resp.status_code not in {200, 201}:
-                logger.warning(
-                    "WAHA sendText rejected HTTP %s for %s: %s",
-                    resp.status_code,
-                    chat_id[-12:],
-                    redact_secrets((resp.text or "")[:200]),
-                )
-                return False
-            return True
+            return False
+        return True
     except Exception as exc:
         logger.warning("WAHA sendText failed for %s: %s", chat_id[-12:], redact_secrets(str(exc)))
         return False
@@ -123,12 +145,13 @@ async def waha_set_typing(chat_id: str, active: bool) -> None:
         return
     endpoint = "startTyping" if active else "stopTyping"
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            await client.post(
-                f"{settings.waha_base_url}/api/{endpoint}",
-                headers=_waha_headers(),
-                json={"session": settings.waha_session or "default", "chatId": chat_id},
-            )
+        client = _get_waha_client()
+        await client.post(
+            f"{settings.waha_base_url}/api/{endpoint}",
+            headers=_waha_headers(),
+            json={"session": settings.waha_session or "default", "chatId": chat_id},
+            timeout=4.0,
+        )
     except Exception:
         pass
 
@@ -583,9 +606,51 @@ async def handle_whatsapp_incoming(
             "reply": await _reply(f"✅ Receipt received! Verification takes 5-15 mins.\nOrder Ref: *#{order.id[:8]}* (TRX: `{ref_id}`)"),
         }
 
-    # 9) Natural AI companion chat with typing indicator
+    # 9) Instant greeting fast-path (<20ms, zero Ollama wait)
+    from app.services.conversation_service import (
+        build_instant_greeting_reply,
+        get_active_character_for_user,
+        get_or_create_conversation,
+    )
+    from app.services.language import detect_language
+    from app.services.prompt_manager import estimate_tokens
+    from app.services.training_service import is_short_greeting
+    from app.services.usage_service import record_usage
+    from app.models.conversation import Message
+
+    if engine_client is None and is_short_greeting(raw_text) and user.status not in {"blocked", "suspended", "deleted"}:
+        detected_lang = detect_language(raw_text, preferred=user.preferred_language)
+        instant_text = build_instant_greeting_reply(
+            bot_key=active_bot,
+            character_name=active_bot.title(),
+            gender="female" if active_bot == "alina" else "male",
+            detected_language=detected_lang,
+            text=raw_text,
+        )
+        character = get_active_character_for_user(db, user, bot_key=active_bot)
+        if character:
+            conv = get_or_create_conversation(db, user_id=user.id, character_id=character.id, channel="whatsapp", bot_key=active_bot)
+            conv.detected_language = detected_lang
+            conv.updated_at = datetime.now(timezone.utc)
+            db.add(Message(conversation_id=conv.id, user_id=user.id, character_id=character.id, bot_key=active_bot, role="user", content=raw_text, language=detected_lang, token_estimate=estimate_tokens(raw_text)))
+            db.add(Message(conversation_id=conv.id, user_id=user.id, character_id=character.id, bot_key=active_bot, role="assistant", content=instant_text, language=detected_lang, model_name="instant-fastpath", latency_ms=1, token_estimate=estimate_tokens(instant_text)))
+            conv.message_count += 2
+            record_usage(db, user_id=user.id, succeeded=True, latency_ms=1, tokens_estimated=estimate_tokens(raw_text) + estimate_tokens(instant_text))
+            db.commit()
+        reply_out = await _reply(instant_text)
+        return {
+            "ok": True,
+            "action": "chat",
+            "bot_key": active_bot,
+            "detected_language": detected_lang,
+            "fastpath": True,
+            "sent": last_sent["ok"],
+            "reply": reply_out,
+        }
+
+    # 10) Natural AI companion chat with non-blocking typing indicator
     if send_reply:
-        await waha_set_typing(norm_phone, True)
+        _spawn_bg(waha_set_typing(norm_phone, True))
     try:
         turn = await handle_user_message(
             db,
@@ -596,11 +661,14 @@ async def handle_whatsapp_incoming(
             channel="whatsapp",
         )
         db.commit()
-    finally:
+    except Exception:
         if send_reply:
-            await waha_set_typing(norm_phone, False)
+            _spawn_bg(waha_set_typing(norm_phone, False))
+        raise
 
     reply_out = await _reply(turn.reply_text)
+    if send_reply:
+        _spawn_bg(waha_set_typing(norm_phone, False))
     logger.info(
         "WhatsApp chat handled from=%s bot=%s ok=%s lang=%s send_reply=%s sent=%s",
         norm_phone[-12:],

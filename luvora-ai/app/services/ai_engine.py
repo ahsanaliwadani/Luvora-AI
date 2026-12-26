@@ -498,7 +498,7 @@ class OllamaAIEngine:
                     "top_p": self.top_p,
                     "top_k": 36,
                     "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.15,
-                    "num_batch": 128,
+                    "num_batch": 256,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,
                     "num_thread": self._effective_threads(),

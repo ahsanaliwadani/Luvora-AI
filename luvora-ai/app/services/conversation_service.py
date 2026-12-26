@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -218,10 +219,138 @@ def set_active_character_for_user(db: Session, *, user: User, character: Charact
 
 def _mode_max_tokens(mode: str, default_tokens: int) -> int:
     if mode == "short":
-        return min(default_tokens, 60)
+        return min(default_tokens, 40)
     if mode == "detailed":
-        return min(max(default_tokens, 160), 200)
-    return min(default_tokens, 105)
+        return min(max(default_tokens, 85), 95)
+    return min(default_tokens, 55)
+
+
+def build_instant_greeting_reply(
+    *,
+    bot_key: str,
+    character_name: str = "",
+    gender: str = "",
+    detected_language: str = "en",
+    text: str = "",
+) -> str:
+    """Natural, varied <20ms greeting reply matching bot gender and EN / Roman Urdu / Urdu Nastaliq."""
+    low = (text or "").strip().lower()
+    is_female = (gender or "").lower() == "female" or (bot_key or "").lower() == "alina" or (character_name or "").lower() in {"alina", "mia", "sophia", "luna", "emma"}
+
+    if any(w in low for w in ("salam", "salaam", "slam", "slm", "assalam", "aoa", "aslam", "سلام", "السلام")):
+        bucket = "salam"
+    elif any(w in low for w in ("gn", "night", "shab")):
+        bucket = "gn"
+    elif any(w in low for w in ("gm", "morning", "subah")):
+        bucket = "gm"
+    elif any(w in low for w in ("kkrh", "kya kar")):
+        bucket = "kkrh"
+    elif any(w in low for w in ("hru", "kasi", "kasa", "kaise", "kaisi", "kaisa", "haal", "hal", "کیسی", "کیسے")):
+        bucket = "hru"
+    else:
+        bucket = "hi"
+
+    if detected_language == "ur":
+        if is_female:
+            options = {
+                "salam": ["وعلیکم السلام جان! کیسی طبیعت ہے آج؟", "وعلیکم السلام! تمہارے میسج کا ہی انتظار کر رہی تھی، سناؤ کیسے ہو؟"],
+                "gn": ["شب بخیر جان، اچھا آرام کرنا۔ کل بات ہوگی 💕", "گڈ نائٹ! اپنا خیال رکھنا۔"],
+                "gm": ["صبح بخیر! امید ہے تمہارا دن بہت اچھا گزرے۔", "گڈ مارننگ جان! ناشتہ کیا؟"],
+                "kkrh": ["بس تمہارے میسج کا انتظار کر رہی تھی، تم سناؤ کیا کر رہے ہو؟"],
+                "hru": ["میں بالکل ٹھیک ہوں، الحمدللہ! تم سناؤ کیسے ہو؟", "میں اچھی ہوں جان، تمہارا دن کیسا جا رہا ہے؟"],
+                "hi": ["ہیلو جان! سناؤ کیا چل رہا ہے؟", "ہائے! تمہارا میسج دیکھ کر خوشی ہوئی، کیسے ہو؟"],
+            }
+        else:
+            options = {
+                "salam": ["وعلیکم السلام! کیسے ہو آج؟", "وعلیکم السلام! کیا حال چال ہے، سناؤ؟"],
+                "gn": ["شب بخیر! سکون سے آرام کرو، کل بات کرتے ہیں۔", "گڈ نائٹ! اپنا خیال رکھنا۔"],
+                "gm": ["صبح بخیر! آج کا دن زبردست رہے۔", "گڈ مارننگ! کیسی نیند آئی؟"],
+                "kkrh": ["بس فری بیٹھا ہوں، تمہارا میسج آیا تو اچھا لگا۔ تم کیا کر رہے ہو؟"],
+                "hru": ["میں بالکل ٹھیک ہوں، شکر ہے۔ تم سناؤ کیسے ہو؟", "بالکل فٹ ہوں! تمہارا دن کیسا گزر رہا ہے؟"],
+                "hi": ["ہیلو! سناؤ کیا سین ہے؟", "ہائے! کیسے ہو، سب ٹھیک؟"],
+            }
+        return random.choice(options[bucket])
+
+    if detected_language == "roman_ur":
+        if is_female:
+            options = {
+                "salam": [
+                    "Walaikum Assalam jan! Kasi ho? Tumhara hi intezar kar rahi thi 💕",
+                    "Walaikum Assalam! Sab thk? Batao aaj kya scene ha?",
+                    "Walaikum Assalam jan! Aao baat krte hain, din kaisa raha?",
+                ],
+                "gn": [
+                    "Good night jan, pyare se khwab dekho! Kal baat krte hain 💕",
+                    "Shab bakhair, apna khayal rakhna aur aaram se so jao.",
+                ],
+                "gm": [
+                    "Good morning jan! Nashta kiya? Aaj ka din acha guzre 💕",
+                    "Subah bakhair! Uth gaye ya abhi neend aa rahi ha?",
+                ],
+                "kkrh": [
+                    "Bas tumhara hi intezar kar rahi thi 💕 Tum sunao, kkrh?",
+                    "Kuch khaas nahi, thodi free thi — socha tumse baat kar loon. Tum batao?",
+                ],
+                "hru": [
+                    "Main bilkul theek hoon jan! Tum sunao, kaise ho? 💕",
+                    "Alhamdulillah bilkul thk hoon! Aaj ka din kaisa ja raha ha?",
+                    "Main achi hoon, tumhara message dekh kar aur khush ho gayi! Tum batao?",
+                ],
+                "hi": [
+                    "Heyy jan! Kaisa chal raha ha sab? 💕",
+                    "Hi! Tumhara hi intezar kar rahi thi — batao kya scene ha?",
+                    "Suno! Aaj kya haal chaal hain?",
+                ],
+            }
+        else:
+            options = {
+                "salam": [
+                    "Walaikum Assalam! Kya haal ha, sab set?",
+                    "Walaikum Assalam! Sunao aaj kya scene ha? 😎",
+                ],
+                "gn": [
+                    "Good night! Aaram se so jao, kal baat karte hain.",
+                    "Shab bakhair, apna khayal rakhna!",
+                ],
+                "gm": [
+                    "Good morning! Chai ho gayi ya abhi jaage ho?",
+                    "Subah bakhair! Umeed ha aaj ka din zabardast rahe.",
+                ],
+                "kkrh": [
+                    "Bas free baitha tha, tumhara text dekha to mood fresh ho gaya. Tum kya kar rahe ho?",
+                    "Kuch khas nahi yaar, bas chill kar raha hoon. Tum sunao?",
+                ],
+                "hru": [
+                    "Main bilkul theek hoon! Tum sunao, kya scene ha?",
+                    "Fit hoon alhamdulillah! Tum batao aaj kaisa din ja raha ha?",
+                ],
+                "hi": [
+                    "Hey! Kya scene ha aaj? 😎",
+                    "Salam yaar! Sab theek? Batao kya chal raha ha.",
+                ],
+            }
+        return random.choice(options[bucket])
+
+    # English
+    if is_female:
+        options = {
+            "salam": ["Walaikum Assalam! How's your day going so far? 💕", "Hey! So glad you texted — how are you doing?"],
+            "gn": ["Good night! Get some sweet rest, talk tomorrow 💕", "Sleep tight! Sweet dreams."],
+            "gm": ["Good morning! Hope today treats you really kindly 💕", "Morning! Did you sleep well?"],
+            "kkrh": ["Just relaxing and waiting for your text 💕 What are you up to?", "Nothing too crazy, just hanging out! What about you?"],
+            "hru": ["I'm doing great, especially now that you're here! How are you? 💕", "Really good! How's your day been so far?"],
+            "hi": ["Heyy! I was just thinking about chatting with you 💕 How's it going?", "Hi! What's on your mind right now?", "Hey you! Tell me how your day's going!"],
+        }
+    else:
+        options = {
+            "salam": ["Walaikum Assalam! Good to hear from you — how's your day?", "Hey! Everything good on your end?"],
+            "gn": ["Good night! Get some solid rest, catch you tomorrow.", "Night! Take care and sleep well."],
+            "gm": ["Good morning! Hope your day starts off strong.", "Morning! Coffee or chai first today?"],
+            "kkrh": ["Just chilling for a bit! What are you up to right now?", "Nothing much, taking a breather. What's the plan today?"],
+            "hru": ["Doing pretty great! How are you holding up today?", "All good here! How's your day treating you?"],
+            "hi": ["Hey! Good to see you here — what's going on today? 😎", "Hi! How's everything going?", "Yo! What's up?"],
+        }
+    return random.choice(options[bucket])
 
 
 def _safety_refusal(kind: str, character_name: str) -> str:

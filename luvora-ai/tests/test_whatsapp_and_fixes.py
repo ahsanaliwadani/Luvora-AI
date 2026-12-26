@@ -270,3 +270,37 @@ def test_whatsapp_newsletter_and_lid_handling(db):
         )
     )
     assert res_lid["ok"] is True and res_lid["action"] == "menu"
+
+
+def test_whatsapp_instant_greeting_fastpath(db, monkeypatch):
+    """Short greetings bypass Ollama and return instant natural gender/language-matched replies."""
+    _WA_RATE_BUCKETS.clear()
+
+    async def boom_chat(*args, **kwargs):
+        raise AssertionError("Ollama must NOT be called for short greeting fast-path!")
+
+    monkeypatch.setattr(ai_engine, "generate_chat", boom_chat)
+    app_state = SimpleNamespace(telegram_apps={})
+
+    res_salam = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            app_state,
+            {"event": "message", "payload": {"from": "923001112233@c.us", "body": "Salam"}},
+            send_reply=False,
+        )
+    )
+    assert res_salam["ok"] is True
+    assert res_salam["action"] == "chat"
+    assert res_salam["fastpath"] is True
+    assert "Walaikum Assalam" in res_salam["reply"]
+
+    res_en = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            app_state,
+            {"event": "message", "payload": {"from": "923001112233@c.us", "body": "hi"}},
+            send_reply=False,
+        )
+    )
+    assert res_en["ok"] is True and res_en["fastpath"] is True and res_en["detected_language"] == "en"

@@ -873,109 +873,145 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                     conv.message_count += 1
                                     db.flush()
 
-                                    if settings.memory_auto_extract and user.memory_enabled:
-                                        extract_and_store_memories(
-                                            db,
-                                            user=user,
-                                            character_id=character.id,
-                                            user_text=cleaned_text,
-                                            max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
-                                            bot_key=bot_key,
-                                        )
+                                    from app.services.conversation_service import build_instant_greeting_reply
+                                    from app.services.training_service import is_short_greeting, retrieve_training_context
 
-                                    context_limit = min(plan.context_message_limit, settings.context_max_messages, 6)
-                                    recent_messages = list(
-                                        db.scalars(
-                                            select(Message)
-                                            .where(Message.conversation_id == conv.id, Message.id != user_msg.id)
-                                            .order_by(Message.created_at.desc())
-                                            .limit(context_limit)
-                                        ).all()
-                                    )
-                                    recent_messages.reverse()
-                                    latest_summary = db.scalar(
-                                        select(ConversationSummary)
-                                        .where(ConversationSummary.conversation_id == conv.id)
-                                        .order_by(ConversationSummary.created_at.desc())
-                                        .limit(1)
-                                    )
-                                    memories = (
-                                        list_user_memories(
+                                    if is_short_greeting(cleaned_text):
+                                        instant_text = build_instant_greeting_reply(
+                                            bot_key=bot_key,
+                                            character_name=character.name,
+                                            gender=getattr(character, "gender", ""),
+                                            detected_language=detected_lang,
+                                            text=cleaned_text,
+                                        )
+                                        db.add(
+                                            Message(
+                                                conversation_id=conv.id,
+                                                user_id=user.id,
+                                                character_id=character.id,
+                                                bot_key=bot_key,
+                                                role="assistant",
+                                                content=instant_text,
+                                                language=detected_lang,
+                                                model_name="instant-fastpath",
+                                                latency_ms=1,
+                                                token_estimate=estimate_tokens(instant_text),
+                                                inference_failed=False,
+                                            )
+                                        )
+                                        conv.message_count += 1
+                                        conv.updated_at = datetime.now(timezone.utc)
+                                        record_usage(
                                             db,
                                             user_id=user.id,
-                                            character_id=character.id,
-                                            bot_key=bot_key,
-                                            limit=6,
+                                            succeeded=True,
+                                            latency_ms=1,
+                                            tokens_estimated=estimate_tokens(cleaned_text) + estimate_tokens(instant_text),
                                         )
-                                        if user.memory_enabled
-                                        else []
-                                    )
-                                    from app.services.training_service import retrieve_training_context
+                                        early_reply = instant_text
+                                    else:
+                                        if settings.memory_auto_extract and user.memory_enabled:
+                                            extract_and_store_memories(
+                                                db,
+                                                user=user,
+                                                character_id=character.id,
+                                                user_text=cleaned_text,
+                                                max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
+                                                bot_key=bot_key,
+                                            )
 
-                                    effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
-                                    bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
-                                    reply_tone = str(bot_cfg.get("reply_tone") or "natural")
-                                    introduce_peer = bool(bot_cfg.get("introduce_peer", True))
-                                    roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
-                                    trained = retrieve_training_context(
-                                        db,
-                                        bot_key=bot_key,
-                                        query=cleaned_text,
-                                        record_hits=True,
-                                    )
-                                    assembled = build_character_prompt(
-                                        character=character,
-                                        user=user,
-                                        memories=memories,
-                                        summary=latest_summary,
-                                        recent_messages=recent_messages,
-                                        user_message=cleaned_text,
-                                        detected_language=detected_lang,
-                                        conversation=conv,
-                                        bot_key=bot_key,
-                                        bot_addon=bot_addon,
-                                        response_mode_override=effective_mode,
-                                        reply_tone=reply_tone,
-                                        introduce_peer=introduce_peer,
-                                        roman_urdu_boost=roman_urdu_boost,
-                                        training_notes=trained.notes_text,
-                                        training_example=trained.matched_example,
-                                    )
-                                    retry_assembled = build_character_prompt(
-                                        character=character,
-                                        user=user,
-                                        memories=memories,
-                                        summary=latest_summary,
-                                        recent_messages=recent_messages,
-                                        user_message=cleaned_text,
-                                        detected_language=detected_lang,
-                                        conversation=conv,
-                                        variation_nudge=True,
-                                        bot_key=bot_key,
-                                        bot_addon=bot_addon,
-                                        response_mode_override=effective_mode,
-                                        reply_tone=reply_tone,
-                                        introduce_peer=introduce_peer,
-                                        roman_urdu_boost=roman_urdu_boost,
-                                        training_notes=trained.notes_text,
-                                        training_example=trained.matched_example,
-                                    )
-                                    prev_assistant_texts = [
-                                        m.content
-                                        for m in recent_messages
-                                        if m.role == "assistant" and not m.inference_failed
-                                    ][-3:]
-                                    assembled_messages = assembled.messages
-                                    retry_messages = retry_assembled.messages
-                                    bot_max_tok = bot_cfg.get("max_tokens")
-                                    max_tokens_override = (
-                                        int(bot_max_tok)
-                                        if bot_max_tok
-                                        else _mode_max_tokens(effective_mode, ai_engine.max_tokens)
-                                    )
-                                    temperature_override = bot_cfg.get("temperature")
-                                    model_override = str(bot_cfg.get("model_override") or "").strip()
-                                    est_prompt_tokens = assembled.estimated_tokens
+                                        context_limit = min(plan.context_message_limit, settings.context_max_messages, 6)
+                                        recent_messages = list(
+                                            db.scalars(
+                                                select(Message)
+                                                .where(Message.conversation_id == conv.id, Message.id != user_msg.id)
+                                                .order_by(Message.created_at.desc())
+                                                .limit(context_limit)
+                                            ).all()
+                                        )
+                                        recent_messages.reverse()
+                                        latest_summary = db.scalar(
+                                            select(ConversationSummary)
+                                            .where(ConversationSummary.conversation_id == conv.id)
+                                            .order_by(ConversationSummary.created_at.desc())
+                                            .limit(1)
+                                        )
+                                        memories = (
+                                            list_user_memories(
+                                                db,
+                                                user_id=user.id,
+                                                character_id=character.id,
+                                                bot_key=bot_key,
+                                                limit=6,
+                                            )
+                                            if user.memory_enabled
+                                            else []
+                                        )
+
+                                        effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
+                                        bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
+                                        reply_tone = str(bot_cfg.get("reply_tone") or "natural")
+                                        introduce_peer = bool(bot_cfg.get("introduce_peer", True))
+                                        roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
+                                        trained = retrieve_training_context(
+                                            db,
+                                            bot_key=bot_key,
+                                            query=cleaned_text,
+                                            record_hits=True,
+                                        )
+                                        assembled = build_character_prompt(
+                                            character=character,
+                                            user=user,
+                                            memories=memories,
+                                            summary=latest_summary,
+                                            recent_messages=recent_messages,
+                                            user_message=cleaned_text,
+                                            detected_language=detected_lang,
+                                            conversation=conv,
+                                            bot_key=bot_key,
+                                            bot_addon=bot_addon,
+                                            response_mode_override=effective_mode,
+                                            reply_tone=reply_tone,
+                                            introduce_peer=introduce_peer,
+                                            roman_urdu_boost=roman_urdu_boost,
+                                            training_notes=trained.notes_text,
+                                            training_example=trained.matched_example,
+                                        )
+                                        retry_assembled = build_character_prompt(
+                                            character=character,
+                                            user=user,
+                                            memories=memories,
+                                            summary=latest_summary,
+                                            recent_messages=recent_messages,
+                                            user_message=cleaned_text,
+                                            detected_language=detected_lang,
+                                            conversation=conv,
+                                            variation_nudge=True,
+                                            bot_key=bot_key,
+                                            bot_addon=bot_addon,
+                                            response_mode_override=effective_mode,
+                                            reply_tone=reply_tone,
+                                            introduce_peer=introduce_peer,
+                                            roman_urdu_boost=roman_urdu_boost,
+                                            training_notes=trained.notes_text,
+                                            training_example=trained.matched_example,
+                                        )
+                                        prev_assistant_texts = [
+                                            m.content
+                                            for m in recent_messages
+                                            if m.role == "assistant" and not m.inference_failed
+                                        ][-3:]
+                                        assembled_messages = assembled.messages
+                                        retry_messages = retry_assembled.messages
+                                        bot_max_tok = bot_cfg.get("max_tokens")
+                                        max_tokens_override = (
+                                            int(bot_max_tok)
+                                            if bot_max_tok
+                                            else _mode_max_tokens(effective_mode, ai_engine.max_tokens)
+                                        )
+                                        temperature_override = bot_cfg.get("temperature")
+                                        model_override = str(bot_cfg.get("model_override") or "").strip()
+                                        est_prompt_tokens = assembled.estimated_tokens
 
         if early_reply is not None:
             reply_text = early_reply
