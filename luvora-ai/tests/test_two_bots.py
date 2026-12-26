@@ -542,4 +542,75 @@ def test_subscription_orders_promo_codes_tickets_and_support_webhook(client, db)
     assert wh.status_code == 503
 
 
+def test_payment_methods_crud_and_support_ux_helpers(client, db):
+    from app.services.support_service import format_payment_methods_text, list_payment_methods
+    from app.telegram.handlers.support_bot import (
+        _contextual_actions_for_ai,
+        _payment_methods_keyboard,
+    )
 
+    client.post(
+        "/api/admin/auth/bootstrap",
+        json={"username": "payadmin", "email": "pay@luvora.test", "password": "StrongPassword!123"},
+    )
+    csrf = client.get("/api/admin/auth/me").json()["csrf_token"]
+
+    # 1. Default methods exist on first load
+    initial = client.get("/api/admin/billing/payment-methods")
+    assert initial.status_code == 200
+    items = initial.json()["items"]
+    assert len(items) >= 3
+
+    # 2. Add a new custom payment method
+    created = client.post(
+        "/api/admin/billing/payment-methods",
+        json={
+            "name": "SadaPay",
+            "account_title": "Ahsan Ali",
+            "account_number": "0300-1234567",
+            "currency": "PKR",
+            "instructions": "Send PKR and share TRX ID",
+            "sort_order": 5,
+            "is_active": True,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201
+    pm = created.json()
+    assert pm["name"] == "SadaPay"
+    assert "0300-1234567" in format_payment_methods_text(db)
+
+    # Support Bot dynamic payment method picker picks up SadaPay
+    kb = _payment_methods_keyboard(db, "premium")
+    button_texts = [btn.text for row in kb.inline_keyboard for btn in row]
+    assert any("SadaPay" in t for t in button_texts)
+
+    # 3. Update & pause a payment method
+    updated = client.patch(
+        f"/api/admin/billing/payment-methods/{pm['id']}",
+        json={"account_number": "0311-7654321", "is_active": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["is_active"] is False
+    assert updated.json()["account_number"] == "0311-7654321"
+    active_ids = [m["id"] for m in list_payment_methods(db, active_only=True)]
+    assert pm["id"] not in active_ids
+
+    # 4. Deleting every payment method must stay empty (defaults must NOT respawn)
+    all_now = client.get("/api/admin/billing/payment-methods").json()["items"]
+    for item in all_now:
+        del_resp = client.delete(
+            f"/api/admin/billing/payment-methods/{item['id']}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert del_resp.status_code == 200
+
+    after_clear = client.get("/api/admin/billing/payment-methods")
+    assert after_clear.status_code == 200
+    assert after_clear.json()["items"] == []
+
+    # 5. Contextual quick action buttons on Support AI responses
+    pay_kb = _contextual_actions_for_ai("How do I pay via EasyPaisa?")
+    pay_labels = [btn.text for row in pay_kb.inline_keyboard for btn in row]
+    assert any("Plans" in t or "Pay" in t for t in pay_labels)

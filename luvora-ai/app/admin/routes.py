@@ -2795,3 +2795,95 @@ async def admin_reply_support_ticket(
         "admin_reply": ticket.admin_reply,
         "notified": notified,
     }
+
+
+@router.get("/billing/payment-methods")
+def admin_list_payment_methods(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import list_payment_methods
+
+    items = list_payment_methods(db)
+    db.commit()
+    return {"items": items}
+
+
+@router.post("/billing/payment-methods", status_code=201)
+async def admin_create_payment_method(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import create_payment_method
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    try:
+        item = create_payment_method(db, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    write_audit_log(
+        db,
+        action="billing.payment_method_created",
+        actor_id=admin.id,
+        target_type="payment_method",
+        target_id=item["id"],
+        details={"name": item["name"]},
+    )
+    db.commit()
+    return item
+
+
+@router.patch("/billing/payment-methods/{method_id}")
+async def admin_update_payment_method(
+    method_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import update_payment_method
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    try:
+        item = update_payment_method(db, method_id, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc)) from exc
+    write_audit_log(
+        db,
+        action="billing.payment_method_updated",
+        actor_id=admin.id,
+        target_type="payment_method",
+        target_id=method_id,
+        details={"name": item["name"], "is_active": item["is_active"]},
+    )
+    db.commit()
+    return item
+
+
+@router.delete("/billing/payment-methods/{method_id}")
+def admin_delete_payment_method(
+    method_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    from app.services.support_service import delete_payment_method
+
+    admin, session = auth
+    verify_csrf(request, session)
+    if not delete_payment_method(db, method_id):
+        raise HTTPException(status_code=404, detail="Payment method not found.")
+    write_audit_log(
+        db,
+        action="billing.payment_method_deleted",
+        actor_id=admin.id,
+        target_type="payment_method",
+        target_id=method_id,
+    )
+    db.commit()
+    return {"status": "deleted"}
+

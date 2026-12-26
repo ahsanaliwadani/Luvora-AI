@@ -23,18 +23,203 @@ logger = logging.getLogger(__name__)
 DEFAULT_BILLING_CONFIG: dict[str, Any] = {
     "currency_label": "USD / PKR",
     "payment_instructions": (
-        "To activate Premium, transfer via EasyPaisa / JazzCash / Bank / USDT and tap 'Submit Payment Ref' with your Transaction ID.\n"
-        "Edit these payment account details anytime inside Admin Dashboard -> Subscriptions & Support."
+        "Choose any active payment method below, transfer your plan fee, and submit your Transaction ID (TRX) for fast verification."
     ),
     "support_welcome": (
-        "Welcome to Luvora AI Subscription & Support Desk!\n"
-        "Check plans, submit payment verification, redeem promo codes, or open a support ticket anytime."
+        "Welcome to Luvora AI Help & Subscription Desk!\n"
+        "Ask me anything about plans, payments, promo codes, or our companions Alina & Ryan — or tap any quick button below."
     ),
     "allow_order_submissions": True,
     "allow_promo_redemption": True,
     "allow_support_tickets": True,
     "default_order_days": 30,
 }
+
+DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
+    {
+        "id": "easypaisa",
+        "name": "EasyPaisa",
+        "account_title": "Luvora AI Official",
+        "account_number": "Set your EasyPaisa number in Admin -> Plans & Support",
+        "currency": "PKR",
+        "instructions": "Transfer the fee via EasyPaisa app and reply with your 11-digit Transaction ID (TID).",
+        "is_active": True,
+        "sort_order": 1,
+    },
+    {
+        "id": "jazzcash",
+        "name": "JazzCash",
+        "account_title": "Luvora AI Official",
+        "account_number": "Set your JazzCash number in Admin -> Plans & Support",
+        "currency": "PKR",
+        "instructions": "Send via JazzCash mobile account and reply with your TID / Reference number.",
+        "is_active": True,
+        "sort_order": 2,
+    },
+    {
+        "id": "bank",
+        "name": "Bank Transfer (IBFT)",
+        "account_title": "Luvora AI Services",
+        "account_number": "Set IBAN / Account # in Admin -> Plans & Support",
+        "currency": "PKR / USD",
+        "instructions": "Complete IBFT/Raast transfer and share your bank reference ID.",
+        "is_active": True,
+        "sort_order": 3,
+    },
+    {
+        "id": "usdt",
+        "name": "USDT (TRC20 / Binance)",
+        "account_title": "Binance Pay / TRC20",
+        "account_number": "Set Wallet / Binance ID in Admin -> Plans & Support",
+        "currency": "USDT",
+        "instructions": "Send USDT on TRC20 or Binance Pay and reply with your TxID / Order ID.",
+        "is_active": True,
+        "sort_order": 4,
+    },
+]
+
+
+def _normalize_payment_method(raw: dict[str, Any], *, fallback_order: int = 10) -> dict[str, Any]:
+    import re
+    import uuid
+
+    name = strip_invisible_chars(str(raw.get("name") or "Payment Method")).strip()[:64] or "Payment Method"
+    raw_id = str(raw.get("id") or "").strip().lower()
+    clean_id = re.sub(r"[^a-z0-9_-]", "", raw_id)[:36]
+    if not clean_id:
+        slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:20] or "pay"
+        clean_id = f"{slug_base}-{uuid.uuid4().hex[:6]}"
+    return {
+        "id": clean_id,
+        "name": name,
+        "account_title": strip_invisible_chars(str(raw.get("account_title") or "")).strip()[:80],
+        "account_number": strip_invisible_chars(str(raw.get("account_number") or "")).strip()[:140],
+        "currency": strip_invisible_chars(str(raw.get("currency") or "USD / PKR")).strip()[:24],
+        "instructions": strip_invisible_chars(str(raw.get("instructions") or "")).strip()[:320],
+        "is_active": bool(raw.get("is_active", True)),
+        "sort_order": int(raw.get("sort_order") if raw.get("sort_order") is not None else fallback_order),
+    }
+
+
+def _load_or_init_payment_methods(db: Session) -> list[dict[str, Any]]:
+    row = db.get(SystemSetting, "payment_methods")
+    if not row:
+        items = [dict(m) for m in DEFAULT_PAYMENT_METHODS]
+        row = SystemSetting(
+            key="payment_methods",
+            category="billing",
+            description="Configurable transaction & payment methods for Luvora AI",
+            value_json=json.dumps(items, ensure_ascii=False),
+        )
+        db.add(row)
+        db.flush()
+        return items
+    try:
+        parsed = json.loads(row.value_json or "[]")
+        if isinstance(parsed, list):
+            return [_normalize_payment_method(x, fallback_order=idx + 1) for idx, x in enumerate(parsed) if isinstance(x, dict)]
+    except json.JSONDecodeError:
+        pass
+    return []
+
+
+def _save_payment_methods(db: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized = sorted(
+        [_normalize_payment_method(x, fallback_order=idx + 1) for idx, x in enumerate(items)],
+        key=lambda m: (m["sort_order"], m["name"].lower()),
+    )
+    row = db.get(SystemSetting, "payment_methods")
+    if not row:
+        row = SystemSetting(
+            key="payment_methods",
+            category="billing",
+            description="Configurable transaction & payment methods for Luvora AI",
+        )
+        db.add(row)
+    row.value_json = json.dumps(normalized, ensure_ascii=False)
+    db.flush()
+    return normalized
+
+
+def list_payment_methods(db: Session, *, active_only: bool = False) -> list[dict[str, Any]]:
+    items = _load_or_init_payment_methods(db)
+    items.sort(key=lambda m: (m["sort_order"], m["name"].lower()))
+    if active_only:
+        return [m for m in items if m.get("is_active", True)]
+    return items
+
+
+def get_payment_method(db: Session, method_id: str) -> dict[str, Any] | None:
+    target = (method_id or "").strip().lower()
+    for m in list_payment_methods(db):
+        if m["id"] == target or m["name"].lower() == target:
+            return m
+    return None
+
+
+def create_payment_method(db: Session, data: dict[str, Any]) -> dict[str, Any]:
+    name = strip_invisible_chars(str(data.get("name") or "")).strip()
+    if len(name) < 2:
+        raise ValueError("Payment method name must be at least 2 characters.")
+    items = list_payment_methods(db)
+    if len(items) >= 25:
+        raise ValueError("Maximum 25 payment methods allowed.")
+    new_item = _normalize_payment_method(
+        {
+            **data,
+            "id": data.get("id") or "",
+            "sort_order": data.get("sort_order") if data.get("sort_order") is not None else (len(items) + 1),
+        }
+    )
+    # Guarantee unique id
+    existing_ids = {m["id"] for m in items}
+    if new_item["id"] in existing_ids:
+        import uuid
+        new_item["id"] = f"{new_item['id'][:24]}-{uuid.uuid4().hex[:4]}"
+    items.append(new_item)
+    _save_payment_methods(db, items)
+    return new_item
+
+
+def update_payment_method(db: Session, method_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    target = (method_id or "").strip().lower()
+    items = list_payment_methods(db)
+    found_idx = next((idx for idx, m in enumerate(items) if m["id"] == target), None)
+    if found_idx is None:
+        raise ValueError("Payment method not found.")
+    merged = dict(items[found_idx])
+    for field in ("name", "account_title", "account_number", "currency", "instructions", "is_active", "sort_order"):
+        if field in updates and updates[field] is not None:
+            merged[field] = updates[field]
+    if len(str(merged.get("name") or "").strip()) < 2:
+        raise ValueError("Payment method name must be at least 2 characters.")
+    merged["id"] = target
+    items[found_idx] = _normalize_payment_method(merged)
+    _save_payment_methods(db, items)
+    return items[found_idx]
+
+
+def delete_payment_method(db: Session, method_id: str) -> bool:
+    target = (method_id or "").strip().lower()
+    items = list_payment_methods(db)
+    remaining = [m for m in items if m["id"] != target]
+    if len(remaining) == len(items):
+        return False
+    _save_payment_methods(db, remaining)
+    return True
+
+
+def format_payment_methods_text(db: Session) -> str:
+    methods = list_payment_methods(db, active_only=True)
+    if not methods:
+        return "Contact support for current payment details."
+    lines: list[str] = []
+    for m in methods:
+        acct = f" — `{m['account_number']}`" if m.get("account_number") else ""
+        title = f" ({m['account_title']})" if m.get("account_title") else ""
+        curr = f" [{m['currency']}]" if m.get("currency") else ""
+        lines.append(f"• {m['name']}{curr}{acct}{title}")
+    return "\n".join(lines)
 
 
 def get_billing_config(db: Session) -> dict[str, Any]:

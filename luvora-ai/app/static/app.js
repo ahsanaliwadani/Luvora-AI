@@ -12,8 +12,25 @@
     convFlaggedOnly: false,
     convBotFilter: "all",
     broadcastBot: "all",
+    billingSubTab: "methods",
+    orderFilter: "all",
+    ticketFilter: "all",
+    trainingBotFilter: "all_filter",
     cachedChars: [],
   };
+
+  function updateNavBadges(pendingOrders, openTickets) {
+    const badge = document.getElementById("nav-billing-badge");
+    if (!badge) return;
+    const total = Number(pendingOrders || 0) + Number(openTickets || 0);
+    if (total > 0) {
+      badge.textContent = String(total > 99 ? "99+" : total);
+      badge.title = `${pendingOrders || 0} pending order(s), ${openTickets || 0} open ticket(s)`;
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
 
   const TAB_TITLES = {
     overview: "Overview",
@@ -28,58 +45,58 @@
 
   const AI_PRESETS = [
     {
-      label: "Hyper-Fast 0.5B",
-      model: "qwen2.5:0.5b-instruct-q4_K_M",
-      fallback: "qwen2.5:0.5b-instruct-q4_K_M",
-      num_ctx: 512,
+      label: "Multilingual Qwen 3B ★",
+      model: "qwen2.5:3b-instruct-q4_K_M",
+      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
+      num_ctx: 2048,
       max_tokens: 90,
-      temperature: 0.80,
-      desc: "Fastest 1 OCPU latency · ~0.45 GB RAM",
+      temperature: 0.45,
+      desc: "Best Roman Urdu + Urdu Nastaliq + EN · ~2.1 GB RAM",
     },
     {
-      label: "Ultra-Fast Llama 1B",
-      model: "llama3.2:1b-instruct-q4_K_M",
-      fallback: "qwen2.5:0.5b-instruct-q4_K_M",
-      num_ctx: 640,
-      max_tokens: 100,
-      temperature: 0.82,
-      desc: "Warm natural texting cadence · ~0.85 GB RAM",
-    },
-    {
-      label: "Balanced Qwen 1.5B",
+      label: "Fast Backup Qwen 1.5B",
       model: "qwen2.5:1.5b-instruct-q4_K_M",
-      fallback: "qwen2.5:0.5b-instruct-q4_K_M",
-      num_ctx: 768,
-      max_tokens: 110,
-      temperature: 0.82,
-      desc: "Best EN / Urdu / Roman Urdu balance · ~1.15 GB RAM",
+      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
+      num_ctx: 2048,
+      max_tokens: 90,
+      temperature: 0.45,
+      desc: "Low-latency backup if 1 OCPU > 15s · ~1.15 GB RAM",
     },
     {
-      label: "SmolTalk 1.7B",
-      model: "smollm2:1.7b",
-      fallback: "llama3.2:1b-instruct-q4_K_M",
-      num_ctx: 768,
-      max_tokens: 110,
-      temperature: 0.84,
-      desc: "Playful expressive dialogue · ~1.2 GB RAM",
+      label: "Alina Custom (3B Locked)",
+      model: "alina-model:latest",
+      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
+      num_ctx: 2048,
+      max_tokens: 90,
+      temperature: 0.45,
+      desc: "Custom Modelfile: anti-gibberish female Pakistani tone",
+    },
+    {
+      label: "Ryan Custom (3B Locked)",
+      model: "ryan-model:latest",
+      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
+      num_ctx: 2048,
+      max_tokens: 90,
+      temperature: 0.45,
+      desc: "Custom Modelfile: anti-gibberish male Pakistani tone",
+    },
+    {
+      label: "Ultra-Fast Llama 1B (EN)",
+      model: "llama3.2:1b-instruct-q4_K_M",
+      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
+      num_ctx: 1024,
+      max_tokens: 90,
+      temperature: 0.55,
+      desc: "Fast English casual texting · ~0.85 GB RAM",
     },
     {
       label: "Rich Romance Llama 3B",
       model: "llama3.2:3b-instruct-q4_K_M",
-      fallback: "llama3.2:1b-instruct-q4_K_M",
-      num_ctx: 1024,
-      max_tokens: 145,
-      temperature: 0.85,
-      desc: "Deep girlfriend/boyfriend tone · ~2.1 GB RAM",
-    },
-    {
-      label: "Multilingual Qwen 3B",
-      model: "qwen2.5:3b-instruct-q4_K_M",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 1024,
-      max_tokens: 150,
-      temperature: 0.82,
-      desc: "Richest Urdu + Roman Urdu nuance · ~2.1 GB RAM",
+      num_ctx: 2048,
+      max_tokens: 110,
+      temperature: 0.55,
+      desc: "Deep English girlfriend/boyfriend tone · ~2.1 GB RAM",
     },
   ];
 
@@ -384,6 +401,7 @@
   // ==================== OVERVIEW ====================
   async function renderOverview() {
     const d = await api("/api/admin/overview");
+    updateNavBadges(d.pending_orders, d.open_tickets);
     const r = d.ai.resources;
     const avgLatency = d.ai.metrics && d.ai.metrics.avg_latency_ms != null ? `${d.ai.metrics.avg_latency_ms} ms` : "No calls yet";
 
@@ -458,30 +476,30 @@
         <div class="card-head">
           <div>
             <h3>Platform Operations &amp; Support Desk</h3>
-            <div class="card-sub">Live status for .txt Real-Time Training, Subscriptions, and Support Bot.</div>
+            <div class="card-sub">Click any card to manage Payment Methods, Pending Orders, Support Tickets, or .txt Real-Time Training.</div>
           </div>
           <div class="row-actions">
             <button class="btn secondary small-btn" id="qa-training" type="button">Upload .txt Training</button>
-            <button class="btn secondary small-btn" id="qa-billing" type="button">Subscriptions &amp; Support</button>
+            <button class="btn secondary small-btn" id="qa-billing" type="button">Payment Methods &amp; Desk</button>
           </div>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card">
+          <div class="kpi-card clickable" data-jump-billing="orders" title="Open Payment Orders">
             <div class="kpi-label">Pending Payment Orders</div>
             <div class="kpi-value ${d.pending_orders > 0 ? "status-warn" : ""}">${d.pending_orders ?? 0}</div>
-            <div class="kpi-sub">Awaiting admin verification</div>
+            <div class="kpi-sub">Click to review &amp; activate →</div>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card clickable" data-jump-billing="tickets" title="Open Support Tickets">
             <div class="kpi-label">Open Support Tickets</div>
             <div class="kpi-value ${d.open_tickets > 0 ? "status-err" : "status-ok"}">${d.open_tickets ?? 0}</div>
-            <div class="kpi-sub">${d.support_configured ? "Support Bot configured" : "Add SUPPORT_BOT_TOKEN in .env"}</div>
+            <div class="kpi-sub">Click to reply via Telegram →</div>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card clickable" data-jump-tab="training" title="Open Training Studio">
             <div class="kpi-label">Real-Time .txt Training</div>
             <div class="kpi-value">${d.training_docs ?? 0} <span class="muted small" style="font-size:13px;font-weight:500;">files</span></div>
             <div class="kpi-sub">${d.training_chunks ?? 0} chunks · ${d.training_hits ?? 0} live hits</div>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card clickable" data-jump-billing="methods" title="Manage Support Bot & Payment Methods">
             <div class="kpi-label">Support &amp; Billing Bot</div>
             <div class="kpi-value ${d.support_configured ? (d.support_bot && d.support_bot.enabled ? "status-ok" : "status-warn") : "muted"}" style="font-size:20px;">${d.support_configured ? (d.support_bot && d.support_bot.enabled ? "Online" : "Paused") : "Not Set"}</div>
             <div class="kpi-sub mono">${d.support_bot && d.support_bot.username ? `@${escapeHtml(d.support_bot.username)}` : "/api/telegram/webhook/support"}</div>
@@ -545,8 +563,21 @@
     document.getElementById("qa-broadcast").addEventListener("click", () => switchTab("bots"));
     document.getElementById("qa-manage-bots").addEventListener("click", () => switchTab("bots"));
     document.getElementById("qa-training").addEventListener("click", () => switchTab("training"));
-    document.getElementById("qa-billing").addEventListener("click", () => switchTab("billing"));
+    document.getElementById("qa-billing").addEventListener("click", () => {
+      state.billingSubTab = "methods";
+      switchTab("billing");
+    });
     document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
+
+    els.tabContent.querySelectorAll("[data-jump-billing]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.billingSubTab = el.dataset.jumpBilling || "methods";
+        switchTab("billing");
+      });
+    });
+    els.tabContent.querySelectorAll("[data-jump-tab]").forEach((el) => {
+      el.addEventListener("click", () => switchTab(el.dataset.jumpTab));
+    });
 
     els.tabContent.querySelectorAll("[data-toggle-bot]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2387,7 +2418,7 @@
                   <option value="__custom__">Custom tag…</option>
                 </select>
                 <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
-                  <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:0.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
+                  <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:1.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
                 </div>
               </label>
             </div>
@@ -2798,13 +2829,13 @@
 
   // ==================== REAL-TIME .TXT TRAINING STUDIO ====================
   async function renderTraining() {
-    const data = await api("/api/admin/training/documents");
+    const data = await api(`/api/admin/training/documents?bot_key=${encodeURIComponent(state.trainingBotFilter || "all_filter")}`);
     const docs = data.items || [];
     const sum = data.summary || { total_documents: 0, enabled_documents: 0, total_chunks: 0, total_hits: 0 };
 
     els.tabContent.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">Uploaded Files</div><div class="kpi-value">${sum.total_documents}</div><div class="kpi-sub">${sum.enabled_documents} active in real time</div></div>
+        <div class="kpi-card"><div class="kpi-label">Visible Files</div><div class="kpi-value">${sum.total_documents}</div><div class="kpi-sub">${sum.enabled_documents} active in real time</div></div>
         <div class="kpi-card"><div class="kpi-label">Indexed Snippets</div><div class="kpi-value">${sum.total_chunks}</div><div class="kpi-sub">Dialogue pairs &amp; knowledge chunks</div></div>
         <div class="kpi-card"><div class="kpi-label">Real-Time Fetches</div><div class="kpi-value">${sum.total_hits}</div><div class="kpi-sub">Live matches injected into chats</div></div>
         <div class="kpi-card"><div class="kpi-label">Supported Formats</div><div class="kpi-value" style="font-size:18px;">.TXT · .MD · .CSV</div><div class="kpi-sub">Zero restart required</div></div>
@@ -2864,12 +2895,13 @@
               <h3>Quick Paste Training &amp; Live Fetch Tester</h3>
               <div class="card-sub">Paste training lines directly or test what the bot fetches for any user message.</div>
             </div>
+            <button type="button" class="btn ghost small-btn" id="training-fill-sample">Fill Sample Format</button>
           </div>
           <form id="training-paste-form" class="form-stack" style="margin-bottom:16px;">
             <div class="form-grid-3">
-              <label class="field"><span>Title</span><input name="title" placeholder="Roman Urdu Lines" required /></label>
+              <label class="field"><span>Title</span><input id="paste-title" name="title" placeholder="Roman Urdu Lines" required /></label>
               <label class="field"><span>Bot</span>
-                <select name="bot_key">
+                <select id="paste-bot" name="bot_key">
                   <option value="alina">Alina Bot</option>
                   <option value="ryan">Ryan Bot</option>
                   <option value="all">All Bots</option>
@@ -2877,7 +2909,7 @@
                 </select>
               </label>
               <label class="field"><span>Type</span>
-                <select name="category">
+                <select id="paste-cat" name="category">
                   <option value="dialogue">Dialogue</option>
                   <option value="style">Style</option>
                   <option value="faq">FAQ</option>
@@ -2887,7 +2919,7 @@
             </div>
             <label class="field">
               <span>Training Lines</span>
-              <textarea name="raw_text" rows="4" placeholder="User: Kya kar rahi ho jaan?&#10;Alina: Bas tumhara hi wait kar rahi thi, sunao din kaisa guzra?&#10;&#10;User: Mood off hai&#10;Alina: Arey idhar aao, kya hua? Sab choro mujhe batao..." required></textarea>
+              <textarea id="paste-raw-text" name="raw_text" rows="4" placeholder="User: Kya kar rahi ho jaan?&#10;Alina: Bas tumhara hi wait kar rahi thi, sunao din kaisa guzra?&#10;&#10;User: Mood off hai&#10;Alina: Arey idhar aao, kya hua? Sab choro mujhe batao..." required></textarea>
             </label>
             <button type="submit" class="btn secondary small-btn">Save Pasted Training</button>
           </form>
@@ -2913,6 +2945,13 @@
           <div>
             <h3>Active Real-Time Training Library</h3>
             <div class="card-sub">Toggle files on/off, inspect extracted chunks, or delete anytime — takes effect on the very next Telegram reply.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Filter training files by bot">
+            <button type="button" class="seg-btn ${state.trainingBotFilter === "all_filter" ? "active" : ""}" data-tr-filter="all_filter">All Files</button>
+            <button type="button" class="seg-btn ${state.trainingBotFilter === "all" ? "active" : ""}" data-tr-filter="all">Shared</button>
+            <button type="button" class="seg-btn ${state.trainingBotFilter === "alina" ? "active" : ""}" data-tr-filter="alina">Alina</button>
+            <button type="button" class="seg-btn ${state.trainingBotFilter === "ryan" ? "active" : ""}" data-tr-filter="ryan">Ryan</button>
+            <button type="button" class="seg-btn ${state.trainingBotFilter === "support" ? "active" : ""}" data-tr-filter="support">Support</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -2950,12 +2989,37 @@
                     </div>
                   </td>
                 </tr>
-              `).join("") || `<tr><td colspan="8" class="empty-state">No .txt training files uploaded yet. Upload your first file above!</td></tr>`}
+              `).join("") || `<tr><td colspan="8" class="empty-state">No training files match this filter yet.</td></tr>`}
             </tbody>
           </table>
         </div>
       </div>
     `;
+
+    els.tabContent.querySelectorAll("[data-tr-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.trainingBotFilter = btn.dataset.trFilter || "all_filter";
+        renderTraining();
+      });
+    });
+
+    document.getElementById("training-fill-sample").addEventListener("click", () => {
+      const botVal = document.getElementById("paste-bot").value;
+      const titleEl = document.getElementById("paste-title");
+      const textEl = document.getElementById("paste-raw-text");
+      if (botVal === "support") {
+        titleEl.value = titleEl.value || "Support Payment & Subscription FAQ";
+        document.getElementById("paste-cat").value = "faq";
+        textEl.value = "Q: Payment karne ke baad kitni der mein plan active hota hai?\nA: Jaise hi aap Payment Reference / TRX ID bhejte hain, verification ke baad 5-15 minute mein aapka plan active ho jata hai.\n\nQ: Promo code kaise use karein?\nA: Redeem Promo button dabayein ya /redeem CODE likh kar bhej dein.";
+      } else if (botVal === "ryan") {
+        titleEl.value = titleEl.value || "Ryan Natural Roman Urdu & Care Pack";
+        textEl.value = "User: Thak gaya hoon aaj\nRyan: Arey yaar idhar aao, thoda relax karo. Chai peeli ya abhi kaam mein phase ho? Main yahin hoon batao kya scene hai.\n\nUser: Miss me?\nRyan: Hamesha yaar, tu msg na kare toh din adhoora sa lagta hai.";
+      } else {
+        titleEl.value = titleEl.value || "Alina Natural Roman Urdu & Warmth Pack";
+        textEl.value = "User: Kya kar rahi ho?\nAlina: Bas tumhare msg ka hi wait kar rahi thi jaan, sunao aaj ka din kaisa guzra?\n\nUser: Mood off hai\nAlina: Arey kya hua batao mujhe, sab choro idhar aao — main hoon na tumhare paas.";
+      }
+      toast("Sample training template filled.", "ok");
+    });
 
     const fileInput = document.getElementById("training-file-input");
     const fileLabel = document.getElementById("training-file-label");
@@ -3103,164 +3167,114 @@
     });
   }
 
-  // ==================== SUBSCRIPTIONS, PROMOS & SUPPORT DESK ====================
+  // ==================== SUBSCRIPTIONS, PAYMENT METHODS & SUPPORT DESK ====================
   async function renderBilling() {
-    const [plansResp, ordersResp, promosResp, ticketsResp, bCfg, botsResp] = await Promise.all([
+    const [plansResp, ordersResp, promosResp, ticketsResp, bCfg, botsResp, methodsResp] = await Promise.all([
       api("/api/admin/billing/plans"),
-      api("/api/admin/billing/orders?limit=50"),
+      api("/api/admin/billing/orders?limit=80"),
       api("/api/admin/billing/promos"),
-      api("/api/admin/support/tickets?limit=50"),
+      api("/api/admin/support/tickets?limit=80"),
       api("/api/admin/billing/config"),
       api("/api/admin/bots"),
+      api("/api/admin/billing/payment-methods"),
     ]);
 
     const plans = plansResp.items || [];
-    const orders = ordersResp.items || [];
+    const allOrders = ordersResp.items || [];
     const promos = promosResp.items || [];
-    const tickets = ticketsResp.items || [];
+    const allTickets = ticketsResp.items || [];
+    const methods = methodsResp.items || [];
     const supBot = botsResp.support_bot || null;
-    const pendingOrders = orders.filter((o) => o.status === "pending").length;
-    const openTickets = tickets.filter((t) => t.status === "open").length;
 
-    els.tabContent.innerHTML = `
-      <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">Pending Orders</div><div class="kpi-value ${pendingOrders > 0 ? "status-warn" : "status-ok"}">${pendingOrders}</div><div class="kpi-sub">${orders.length} total order(s)</div></div>
-        <div class="kpi-card"><div class="kpi-label">Open Support Tickets</div><div class="kpi-value ${openTickets > 0 ? "status-err" : "status-ok"}">${openTickets}</div><div class="kpi-sub">${tickets.length} total ticket(s)</div></div>
-        <div class="kpi-card"><div class="kpi-label">Active Promo Codes</div><div class="kpi-value">${promos.filter((p) => p.is_active).length}</div><div class="kpi-sub">${promos.reduce((acc, p) => acc + Number(p.used_count || 0), 0)} total redemptions</div></div>
-        <div class="kpi-card"><div class="kpi-label">Support Bot Status</div><div class="kpi-value ${supBot && supBot.token_configured ? "status-ok" : "status-warn"}" style="font-size:20px;">${supBot && supBot.token_configured ? (supBot.config && supBot.config.enabled !== false ? "Online" : "Paused") : "Not Configured"}</div><div class="kpi-sub mono">${supBot && supBot.configured_username ? `@${escapeHtml(supBot.configured_username)}` : "Add SUPPORT_BOT_TOKEN"}</div></div>
+    const pendingOrders = allOrders.filter((o) => o.status === "pending").length;
+    const openTickets = allTickets.filter((t) => t.status === "open").length;
+    const activeMethods = methods.filter((m) => m.is_active).length;
+    updateNavBadges(pendingOrders, openTickets);
+
+    const activeSubTab = state.billingSubTab || "methods";
+    const filteredOrders = state.orderFilter === "all" ? allOrders : allOrders.filter((o) => o.status === state.orderFilter);
+    const filteredTickets = state.ticketFilter === "all" ? allTickets : allTickets.filter((t) => t.status === state.ticketFilter);
+
+    const renderMethodsWorkspace = () => `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Transaction &amp; Payment Methods Manager</h3>
+            <div class="card-sub">Add, edit, pause, or delete payment accounts shown live inside Telegram <span class="mono">/subscribe</span> and the Support Bot wizard.</div>
+          </div>
+          <button type="button" class="btn primary small-btn" id="add-payment-method-btn">+ Add Payment Method</button>
+        </div>
+        ${methods.length ? `
+          <div class="method-grid">
+            ${methods.map((m) => `
+              <div class="method-card ${m.is_active ? "" : "paused"}">
+                <div>
+                  <div class="method-card-head">
+                    <div>
+                      <div class="method-name">${escapeHtml(m.name)}</div>
+                      <div class="muted small mono">${escapeHtml(m.currency || "PKR")} · Order #${m.sort_order ?? 10}</div>
+                    </div>
+                    <span class="badge-chip ${m.is_active ? "accent" : ""}">${m.is_active ? "Active" : "Paused"}</span>
+                  </div>
+                  <div class="method-account-box" style="margin-top:10px;">
+                    <div class="small"><strong>Title:</strong> ${escapeHtml(m.account_title || "—")}</div>
+                    <div class="method-account-num">${escapeHtml(m.account_number || "Not configured")}</div>
+                  </div>
+                  ${m.instructions ? `<div class="muted small" style="margin-top:8px;">${escapeHtml(m.instructions)}</div>` : ""}
+                </div>
+                <div class="method-actions">
+                  <button type="button" class="btn secondary small-btn" data-pm-edit="${escapeHtml(m.id)}">Edit</button>
+                  <button type="button" class="btn ghost small-btn" data-pm-toggle="${escapeHtml(m.id)}" data-pm-next="${!m.is_active}">${m.is_active ? "Pause" : "Activate"}</button>
+                  <button type="button" class="btn danger small-btn" data-pm-delete="${escapeHtml(m.id)}" data-pm-name="${escapeHtml(m.name)}">Delete</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="empty-state">No payment methods configured yet. Click <strong>+ Add Payment Method</strong> to add EasyPaisa, JazzCash, Bank IBFT, or USDT.</div>`}
       </div>
 
       <div class="split-2">
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>Subscription Payment Orders</h3>
-              <div class="card-sub">Approve or reject payment references sent via Telegram /subscribe or Support Bot — activates plans and notifies users automatically.</div>
+              <h3>Support Bot Control &amp; Quick Status</h3>
+              <div class="card-sub">Dedicated Telegram bot for subscriptions, payment verification &amp; AI helpdesk.</div>
             </div>
+            <button type="button" class="btn ghost small-btn" id="goto-bots-from-billing">Open Bots Studio</button>
           </div>
-          <div class="queue-list">
-            ${orders.map((o) => `
-              <div class="queue-item">
-                <div class="queue-head">
-                  <div>
-                    <strong>${escapeHtml(o.user_name)}</strong>
-                    <span class="muted small mono">${o.telegram_username ? `@${escapeHtml(o.telegram_username)}` : ""} · ${escapeHtml(botLabel(o.bot_key))}</span>
-                    <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="mono">${escapeHtml(o.payment_method)}</span></div>
-                    <div class="muted small mono" style="margin-top:2px;">Ref: ${escapeHtml(o.payment_reference)}</div>
-                  </div>
-                  <span class="${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status)}</span>
-                </div>
-                ${o.status === "pending" ? `
-                  <div class="row-actions">
-                    <button type="button" class="btn primary small-btn" data-order-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}">Approve &amp; Activate</button>
-                    <button type="button" class="btn danger small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
-                  </div>
-                ` : (o.admin_note ? `<div class="muted small">Note: ${escapeHtml(o.admin_note)}</div>` : "")}
-              </div>
-            `).join("") || `<div class="empty-state">No subscription payment orders yet.</div>`}
+          <div class="kv-list" style="margin-bottom:14px;">
+            <div class="kv-row"><span class="kv-key">Token Status</span><span class="kv-val ${supBot && supBot.token_configured ? "status-ok" : "status-warn"}">${supBot && supBot.token_configured ? "Configured" : "Missing SUPPORT_BOT_TOKEN"}</span></div>
+            <div class="kv-row"><span class="kv-key">Username</span><span class="kv-val mono">${supBot && supBot.configured_username ? `@${escapeHtml(supBot.configured_username)}` : "—"}</span></div>
+            <div class="kv-row"><span class="kv-key">Runtime State</span><span class="kv-val ${supBot && supBot.config && supBot.config.enabled !== false ? "status-ok" : "status-err"}">${supBot && supBot.config && supBot.config.enabled !== false ? "Online & Listening" : "Paused"}</span></div>
+            <div class="kv-row"><span class="kv-key">Active Payment Methods</span><span class="kv-val mono">${activeMethods} / ${methods.length}</span></div>
           </div>
+          ${supBot && supBot.token_configured ? `
+            <div class="row-actions">
+              <button type="button" class="btn ${supBot.config && supBot.config.enabled !== false ? "ghost" : "primary"} small-btn" id="toggle-support-bot-btn" data-next-enabled="${!(supBot.config && supBot.config.enabled !== false)}">
+                ${supBot.config && supBot.config.enabled !== false ? "Pause Support Bot" : "Resume Support Bot"}
+              </button>
+            </div>
+          ` : `<div class="alert info">Add <span class="mono">SUPPORT_BOT_TOKEN</span> and <span class="mono">SUPPORT_BOT_USERNAME</span> in your <span class="mono">.env</span> file to launch the Support Bot.</div>`}
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>User Support Tickets Inbox</h3>
-              <div class="card-sub">Replies are pushed straight to the user's Telegram chat automatically.</div>
-            </div>
-          </div>
-          <div class="queue-list">
-            ${tickets.map((t) => `
-              <div class="queue-item">
-                <div class="queue-head">
-                  <div>
-                    <strong>${escapeHtml(t.user_name)}</strong>
-                    <span class="muted small mono">${t.telegram_username ? `@${escapeHtml(t.telegram_username)}` : ""} · ${escapeHtml(botLabel(t.bot_key))}</span>
-                    <div class="small" style="margin-top:4px;">${escapeHtml(t.message)}</div>
-                    ${t.admin_reply ? `<div class="small status-ok" style="margin-top:4px;">Reply: ${escapeHtml(t.admin_reply)}</div>` : ""}
-                  </div>
-                  <span class="${statusClass(t.status)} mono small">${escapeHtml(t.status)}</span>
-                </div>
-                <div class="row-actions">
-                  <button type="button" class="btn secondary small-btn" data-ticket-reply="${escapeHtml(t.id)}" data-ticket-user="${escapeHtml(t.user_name)}">Reply</button>
-                  ${t.status !== "closed" ? `<button type="button" class="btn ghost small-btn" data-ticket-close="${escapeHtml(t.id)}">Close</button>` : ""}
-                </div>
-              </div>
-            `).join("") || `<div class="empty-state">No support tickets submitted yet.</div>`}
-          </div>
-        </div>
-      </div>
-
-      <div class="split-2">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>Promo &amp; Redeem Codes</h3>
-              <div class="card-sub">Users redeem inside Telegram with <span class="mono">/redeem CODE</span> or button tap.</div>
-            </div>
-          </div>
-          <form id="promo-create-form" class="form-stack" style="margin-bottom:14px;">
-            <div class="form-grid-3">
-              <label class="field"><span>Code</span><input name="code" placeholder="LUVORA30" required /></label>
-              <label class="field"><span>Reward</span>
-                <select name="reward_type">
-                  <option value="plan_days" selected>Plan Days</option>
-                  <option value="credits">Bonus Credits</option>
-                </select>
-              </label>
-              <label class="field"><span>Plan</span>
-                <select name="plan_code">
-                  ${plans.filter((p) => p.code !== "admin").map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === "premium" ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
-                </select>
-              </label>
-            </div>
-            <div class="form-grid-3">
-              <label class="field"><span>Days</span><input type="number" name="days" min="1" max="365" value="30" /></label>
-              <label class="field"><span>Bonus Credits</span><input type="number" name="credits_amount" min="0" max="50000" value="50" /></label>
-              <label class="field"><span>Max Uses</span><input type="number" name="max_uses" min="1" max="10000" value="25" /></label>
-            </div>
-            <button type="submit" class="btn primary small-btn">Create Promo Code</button>
-          </form>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Code</th><th>Reward</th><th class="num">Uses</th><th>Status</th><th>Action</th></tr></thead>
-              <tbody>
-                ${promos.map((p) => `
-                  <tr>
-                    <td class="mono" style="font-weight:700;">${escapeHtml(p.code)}</td>
-                    <td class="small">${p.reward_type === "credits" ? `+${p.credits_amount} credits` : `${escapeHtml(p.plan_code)} (${p.days}d${p.credits_amount ? ` +${p.credits_amount}cr` : ""})`}</td>
-                    <td class="num mono">${p.used_count} / ${p.max_uses}</td>
-                    <td><span class="${p.is_active ? "status-ok" : "status-err"}">${p.is_active ? "Active" : "Paused"}</span></td>
-                    <td>
-                      <div class="row-actions">
-                        <button type="button" class="btn ghost small-btn" data-promo-toggle="${escapeHtml(p.id)}" data-promo-next="${!p.is_active}">${p.is_active ? "Pause" : "Activate"}</button>
-                        <button type="button" class="btn danger small-btn" data-promo-delete="${escapeHtml(p.id)}">Del</button>
-                      </div>
-                    </td>
-                  </tr>
-                `).join("") || `<tr><td colspan="5" class="empty-state">No promo codes created yet.</td></tr>`}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>Payment Details &amp; Self-Serve Rules</h3>
-              <div class="card-sub">Shown in <span class="mono">/subscribe</span> on Alina, Ryan, and Support Bot.</div>
+              <h3>Self-Serve Rules &amp; General Instructions</h3>
+              <div class="card-sub">Controls welcome copy, extra payment notes, and bot feature toggles.</div>
             </div>
           </div>
           <form id="billing-config-form" class="form-stack">
             <div class="form-grid-2">
-              <label class="field"><span>Currency Label</span><input name="currency_label" value="${escapeHtml(bCfg.currency_label || "USD / PKR")}" /></label>
+              <label class="field"><span>Currency Label</span><input name="currency_label" value="${escapeHtml(bCfg.currency_label || "PKR / USD")}" /></label>
               <label class="field"><span>Default Order Days</span><input type="number" name="default_order_days" min="1" max="365" value="${bCfg.default_order_days || 30}" /></label>
             </div>
             <label class="field">
-              <span>Payment Instructions (EasyPaisa, JazzCash, Bank, USDT, etc.)</span>
-              <textarea name="payment_instructions" rows="3" maxlength="1500">${escapeHtml(bCfg.payment_instructions || "")}</textarea>
+              <span>Extra Payment Note (Optional Footer)</span>
+              <textarea name="payment_instructions" rows="2" maxlength="1500">${escapeHtml(bCfg.payment_instructions || "")}</textarea>
             </label>
             <label class="field">
-              <span>Support Welcome Message</span>
+              <span>Support Bot Welcome Message</span>
               <textarea name="support_welcome" rows="2" maxlength="800">${escapeHtml(bCfg.support_welcome || "")}</textarea>
             </label>
             <div class="switch-grid">
@@ -3268,8 +3282,137 @@
               ${switchCardHtml({ name: "allow_promo_redemption", title: "Allow Promo Redemption", checked: bCfg.allow_promo_redemption !== false })}
               ${switchCardHtml({ name: "allow_support_tickets", title: "Allow Support Tickets", checked: bCfg.allow_support_tickets !== false })}
             </div>
-            <button type="submit" class="btn primary small-btn">Save Billing &amp; Support Settings</button>
+            <button type="submit" class="btn primary small-btn">Save Rules &amp; Welcome Copy</button>
           </form>
+        </div>
+      </div>
+    `;
+
+    const renderOrdersWorkspace = () => `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Subscription Payment Orders</h3>
+            <div class="card-sub">Verify TRX / payment references submitted through Telegram — approval upgrades the user &amp; sends confirmation live.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Filter payment orders">
+            <button type="button" class="seg-btn ${state.orderFilter === "all" ? "active" : ""}" data-order-filter="all">All (${allOrders.length})</button>
+            <button type="button" class="seg-btn ${state.orderFilter === "pending" ? "active" : ""}" data-order-filter="pending">Pending (${pendingOrders})</button>
+            <button type="button" class="seg-btn ${state.orderFilter === "approved" ? "active" : ""}" data-order-filter="approved">Approved</button>
+            <button type="button" class="seg-btn ${state.orderFilter === "rejected" ? "active" : ""}" data-order-filter="rejected">Rejected</button>
+          </div>
+        </div>
+        <div class="queue-list">
+          ${filteredOrders.map((o) => `
+            <div class="queue-item">
+              <div class="queue-head">
+                <div>
+                  <strong>${escapeHtml(o.user_name)}</strong>
+                  <span class="muted small mono">${o.telegram_username ? `@${escapeHtml(o.telegram_username)}` : ""} · ${escapeHtml(botLabel(o.bot_key))} · ${escapeHtml(formatDate(o.created_at))}</span>
+                  <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="badge-chip accent">${escapeHtml(o.payment_method)}</span></div>
+                  <div class="muted small mono" style="margin-top:4px;">Ref / TRX: <strong style="color:var(--text);">${escapeHtml(o.payment_reference)}</strong></div>
+                </div>
+                <span class="${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status.toUpperCase())}</span>
+              </div>
+              ${o.status === "pending" ? `
+                <div class="row-actions wrap">
+                  <button type="button" class="btn primary small-btn" data-order-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}">Quick Approve (${o.duration_days}d)</button>
+                  <button type="button" class="btn secondary small-btn" data-order-custom-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}" data-order-user="${escapeHtml(o.user_name)}" data-order-plan="${escapeHtml(o.plan_code)}">Approve w/ Custom Days</button>
+                  <button type="button" class="btn danger small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
+                </div>
+              ` : (o.admin_note ? `<div class="muted small">Admin Note: ${escapeHtml(o.admin_note)}</div>` : "")}
+            </div>
+          `).join("") || `<div class="empty-state">No subscription orders match this filter.</div>`}
+        </div>
+      </div>
+    `;
+
+    const renderTicketsWorkspace = () => `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>User Support Tickets Inbox</h3>
+            <div class="card-sub">Reply using custom notes or 1-click canned templates — replies push straight to the user's Telegram chat.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Filter support tickets">
+            <button type="button" class="seg-btn ${state.ticketFilter === "all" ? "active" : ""}" data-ticket-filter="all">All (${allTickets.length})</button>
+            <button type="button" class="seg-btn ${state.ticketFilter === "open" ? "active" : ""}" data-ticket-filter="open">Open (${openTickets})</button>
+            <button type="button" class="seg-btn ${state.ticketFilter === "replied" ? "active" : ""}" data-ticket-filter="replied">Replied</button>
+            <button type="button" class="seg-btn ${state.ticketFilter === "closed" ? "active" : ""}" data-ticket-filter="closed">Closed</button>
+          </div>
+        </div>
+        <div class="queue-list">
+          ${filteredTickets.map((t) => `
+            <div class="queue-item">
+              <div class="queue-head">
+                <div style="flex:1;min-width:220px;">
+                  <strong>${escapeHtml(t.user_name)}</strong>
+                  <span class="muted small mono">${t.telegram_username ? `@${escapeHtml(t.telegram_username)}` : ""} · ${escapeHtml(botLabel(t.bot_key))} · ${escapeHtml(formatDate(t.created_at))}</span>
+                  <div class="small" style="margin-top:6px;white-space:pre-wrap;">${escapeHtml(t.message)}</div>
+                  ${t.admin_reply ? `<div class="small status-ok" style="margin-top:6px;padding:6px 10px;background:rgba(52,211,153,0.08);border-radius:6px;">Your Reply: ${escapeHtml(t.admin_reply)}</div>` : ""}
+                </div>
+                <span class="${statusClass(t.status)} mono small">${escapeHtml(t.status.toUpperCase())}</span>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn secondary small-btn" data-ticket-reply="${escapeHtml(t.id)}" data-ticket-user="${escapeHtml(t.user_name)}" data-ticket-msg="${escapeHtml(t.message)}">Reply &amp; Notify</button>
+                ${t.status !== "closed" ? `<button type="button" class="btn ghost small-btn" data-ticket-close="${escapeHtml(t.id)}">Close Ticket</button>` : ""}
+              </div>
+            </div>
+          `).join("") || `<div class="empty-state">No support tickets match this filter.</div>`}
+        </div>
+      </div>
+    `;
+
+    const renderPlansWorkspace = () => `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Promo &amp; Redeem Codes</h3>
+            <div class="card-sub">Users redeem inside Telegram with <span class="mono">/redeem CODE</span> or Support Bot tap.</div>
+          </div>
+        </div>
+        <form id="promo-create-form" class="form-stack" style="margin-bottom:16px;">
+          <div class="form-grid-3">
+            <label class="field"><span>Code</span><input name="code" placeholder="LUVORA30" required /></label>
+            <label class="field"><span>Reward</span>
+              <select name="reward_type">
+                <option value="plan_days" selected>Plan Days</option>
+                <option value="credits">Bonus Credits</option>
+              </select>
+            </label>
+            <label class="field"><span>Plan</span>
+              <select name="plan_code">
+                ${plans.filter((p) => p.code !== "admin").map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === "premium" ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div class="form-grid-3">
+            <label class="field"><span>Days</span><input type="number" name="days" min="1" max="365" value="30" /></label>
+            <label class="field"><span>Bonus Credits</span><input type="number" name="credits_amount" min="0" max="50000" value="50" /></label>
+            <label class="field"><span>Max Uses</span><input type="number" name="max_uses" min="1" max="10000" value="25" /></label>
+          </div>
+          <button type="submit" class="btn primary small-btn">Create Promo Code</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Code</th><th>Reward</th><th class="num">Uses</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              ${promos.map((p) => `
+                <tr>
+                  <td class="mono" style="font-weight:700;">${escapeHtml(p.code)}</td>
+                  <td class="small">${p.reward_type === "credits" ? `+${p.credits_amount} credits` : `${escapeHtml(p.plan_code)} (${p.days}d${p.credits_amount ? ` +${p.credits_amount}cr` : ""})`}</td>
+                  <td class="num mono">${p.used_count} / ${p.max_uses}</td>
+                  <td><span class="${p.is_active ? "status-ok" : "status-err"}">${p.is_active ? "Active" : "Paused"}</span></td>
+                  <td>
+                    <div class="row-actions">
+                      <button type="button" class="btn ghost small-btn" data-promo-toggle="${escapeHtml(p.id)}" data-promo-next="${!p.is_active}">${p.is_active ? "Pause" : "Activate"}</button>
+                      <button type="button" class="btn danger small-btn" data-promo-delete="${escapeHtml(p.id)}">Del</button>
+                    </div>
+                  </td>
+                </tr>
+              `).join("") || `<tr><td colspan="5" class="empty-state">No promo codes created yet.</td></tr>`}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -3304,8 +3447,173 @@
       </div>
     `;
 
+    els.tabContent.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card clickable ${activeSubTab === "methods" ? "active-focus" : ""}" data-subtab-kpi="methods">
+          <div class="kpi-label">Payment Methods</div>
+          <div class="kpi-value status-ok">${activeMethods} <span class="muted small" style="font-size:13px;font-weight:500;">active</span></div>
+          <div class="kpi-sub">${methods.length} total configured</div>
+        </div>
+        <div class="kpi-card clickable ${activeSubTab === "orders" ? "active-focus" : ""}" data-subtab-kpi="orders">
+          <div class="kpi-label">Pending Orders</div>
+          <div class="kpi-value ${pendingOrders > 0 ? "status-warn" : "status-ok"}">${pendingOrders}</div>
+          <div class="kpi-sub">${allOrders.length} total order(s)</div>
+        </div>
+        <div class="kpi-card clickable ${activeSubTab === "tickets" ? "active-focus" : ""}" data-subtab-kpi="tickets">
+          <div class="kpi-label">Open Support Tickets</div>
+          <div class="kpi-value ${openTickets > 0 ? "status-err" : "status-ok"}">${openTickets}</div>
+          <div class="kpi-sub">${allTickets.length} total ticket(s)</div>
+        </div>
+        <div class="kpi-card clickable ${activeSubTab === "plans" ? "active-focus" : ""}" data-subtab-kpi="plans">
+          <div class="kpi-label">Plans &amp; Promos</div>
+          <div class="kpi-value">${plans.length} <span class="muted small" style="font-size:13px;font-weight:500;">plans</span></div>
+          <div class="kpi-sub">${promos.filter((p) => p.is_active).length} active promo(s)</div>
+        </div>
+      </div>
+
+      <div class="subtab-bar" role="tablist" aria-label="Plans and Support sections">
+        <button type="button" class="subtab-btn ${activeSubTab === "methods" ? "active" : ""}" data-billing-subtab="methods">
+          <span>Payment Methods &amp; Desk</span>
+          <span class="subtab-count">${activeMethods}</span>
+        </button>
+        <button type="button" class="subtab-btn ${activeSubTab === "orders" ? "active" : ""}" data-billing-subtab="orders">
+          <span>Payment Orders</span>
+          <span class="subtab-count ${pendingOrders > 0 ? "warn" : ""}">${pendingOrders}</span>
+        </button>
+        <button type="button" class="subtab-btn ${activeSubTab === "tickets" ? "active" : ""}" data-billing-subtab="tickets">
+          <span>Support Tickets</span>
+          <span class="subtab-count ${openTickets > 0 ? "warn" : ""}">${openTickets}</span>
+        </button>
+        <button type="button" class="subtab-btn ${activeSubTab === "plans" ? "active" : ""}" data-billing-subtab="plans">
+          <span>Plans &amp; Promos</span>
+          <span class="subtab-count">${plans.length}</span>
+        </button>
+      </div>
+
+      ${activeSubTab === "methods" ? renderMethodsWorkspace() : ""}
+      ${activeSubTab === "orders" ? renderOrdersWorkspace() : ""}
+      ${activeSubTab === "tickets" ? renderTicketsWorkspace() : ""}
+      ${activeSubTab === "plans" ? renderPlansWorkspace() : ""}
+    `;
+
+    // Sub-tab switching
+    els.tabContent.querySelectorAll("[data-billing-subtab], [data-subtab-kpi]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.billingSubTab = btn.dataset.billingSubtab || btn.dataset.subtabKpi || "methods";
+        renderBilling();
+      });
+    });
+
+    // Payment Methods Workspace listeners
+    const addPmBtn = document.getElementById("add-payment-method-btn");
+    if (addPmBtn) addPmBtn.addEventListener("click", () => openPaymentMethodModal(null));
+
+    els.tabContent.querySelectorAll("[data-pm-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = methods.find((x) => x.id === btn.dataset.pmEdit);
+        if (m) openPaymentMethodModal(m);
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-pm-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/billing/payment-methods/${encodeURIComponent(btn.dataset.pmToggle)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_active: btn.dataset.pmNext === "true" }),
+          });
+          toast("Payment method status updated.", "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-pm-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openModal(
+          "Delete Payment Method",
+          `
+            <p class="small">Remove <strong>${escapeHtml(btn.dataset.pmName)}</strong>? Users will no longer see it inside Telegram.</p>
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" id="pm-del-cancel">Cancel</button>
+              <button type="button" class="btn danger" id="pm-del-confirm">Delete Method</button>
+            </div>
+          `,
+          (body) => {
+            body.querySelector("#pm-del-cancel").addEventListener("click", closeModal);
+            body.querySelector("#pm-del-confirm").addEventListener("click", async () => {
+              try {
+                await api(`/api/admin/billing/payment-methods/${encodeURIComponent(btn.dataset.pmDelete)}`, { method: "DELETE" });
+                closeModal();
+                toast(`Deleted '${btn.dataset.pmName}'.`, "ok");
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+          }
+        );
+      });
+    });
+
+    const gotoBots = document.getElementById("goto-bots-from-billing");
+    if (gotoBots) gotoBots.addEventListener("click", () => switchTab("bots"));
+
+    const toggleSupBtn = document.getElementById("toggle-support-bot-btn");
+    if (toggleSupBtn) {
+      toggleSupBtn.addEventListener("click", async () => {
+        try {
+          const nextEnabled = toggleSupBtn.dataset.nextEnabled === "true";
+          await api("/api/admin/bots/support/config", {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: nextEnabled }),
+          });
+          toast(`Support Bot ${nextEnabled ? "resumed" : "paused"}.`, "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
+
+    const bCfgForm = document.getElementById("billing-config-form");
+    if (bCfgForm) {
+      bCfgForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api("/api/admin/billing/config", {
+            method: "PATCH",
+            body: JSON.stringify({
+              currency_label: fd.get("currency_label"),
+              default_order_days: Number(fd.get("default_order_days") || 30),
+              payment_instructions: fd.get("payment_instructions"),
+              support_welcome: fd.get("support_welcome"),
+              allow_order_submissions: e.target.querySelector('[name="allow_order_submissions"]').checked,
+              allow_promo_redemption: e.target.querySelector('[name="allow_promo_redemption"]').checked,
+              allow_support_tickets: e.target.querySelector('[name="allow_support_tickets"]').checked,
+            }),
+          });
+          toast("Billing & Support rules saved.", "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
+
+    // Orders Workspace listeners
+    els.tabContent.querySelectorAll("[data-order-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.orderFilter = btn.dataset.orderFilter || "all";
+        renderBilling();
+      });
+    });
+
     els.tabContent.querySelectorAll("[data-order-approve]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        btn.disabled = true;
         try {
           const res = await api(`/api/admin/billing/orders/${btn.dataset.orderApprove}/review`, {
             method: "POST",
@@ -3315,7 +3623,49 @@
           renderBilling();
         } catch (err) {
           toast(err.message, "err");
+          btn.disabled = false;
         }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-order-custom-approve]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openModal(
+          `Approve Order — ${btn.dataset.orderUser}`,
+          `
+            <form id="app-custom-form" class="form-stack">
+              <div class="alert info">Plan: <strong class="mono">${escapeHtml(String(btn.dataset.orderPlan || "").toUpperCase())}</strong></div>
+              <label class="field"><span>Duration (Days)</span><input type="number" name="duration_days" min="1" max="3650" value="${Number(btn.dataset.orderDays || 30)}" required /></label>
+              <label class="field"><span>Optional Note (sent to user on Telegram)</span><input name="admin_note" placeholder="Thank you for upgrading to VIP!" /></label>
+              <div class="modal-actions">
+                <button type="button" class="btn ghost" id="app-cancel">Cancel</button>
+                <button type="submit" class="btn primary">Approve &amp; Activate</button>
+              </div>
+            </form>
+          `,
+          (body) => {
+            body.querySelector("#app-cancel").addEventListener("click", closeModal);
+            body.querySelector("#app-custom-form").addEventListener("submit", async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.target);
+              try {
+                const res = await api(`/api/admin/billing/orders/${btn.dataset.orderCustomApprove}/review`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    decision: "approved",
+                    duration_days: Number(fd.get("duration_days") || 30),
+                    admin_note: fd.get("admin_note"),
+                  }),
+                });
+                closeModal();
+                toast(`Approved!${res.notified ? " User notified on Telegram." : ""}`, "ok");
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+          }
+        );
       });
     });
 
@@ -3354,13 +3704,38 @@
       });
     });
 
+    // Tickets Workspace listeners
+    els.tabContent.querySelectorAll("[data-ticket-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.ticketFilter = btn.dataset.ticketFilter || "all";
+        renderBilling();
+      });
+    });
+
+    const CANNED_REPLIES = [
+      { label: "Verified & Activated", text: "Assalam o Alaikum! Aapki payment verify ho gayi hai aur aapka VIP/Premium plan active kar diya gaya hai. Enjoy chatting!" },
+      { label: "Ask for TRX ID", text: "Please apna exact Transaction ID / TRX number aur payment method share kar dein taa ke hum jaldi verify kar sakein." },
+      { label: "Promo Code Help", text: "Promo code use karne ke liye Support Bot mein 'Redeem Promo' button dabayein ya '/redeem YOURCODE' send karein." },
+      { label: "Fixed / Try Again", text: "Thank you for reporting! Issue resolve kar diya gaya hai — please ab dubara try karein aur batayein agar koi masla ho." },
+    ];
+
     els.tabContent.querySelectorAll("[data-ticket-reply]").forEach((btn) => {
       btn.addEventListener("click", () => {
         openModal(
           `Reply to ${btn.dataset.ticketUser}`,
           `
             <form id="tk-reply-form" class="form-stack">
-              <label class="field"><span>Your Reply (delivered live on Telegram)</span><textarea name="admin_reply" rows="3" required placeholder="Hi! We checked your account..."></textarea></label>
+              <div class="msg-item">
+                <div class="msg-head"><strong>User Message</strong></div>
+                <div class="msg-body">${escapeHtml(btn.dataset.ticketMsg || "")}</div>
+              </div>
+              <div class="field">
+                <span>1-Click Canned Replies</span>
+                <div class="quick-chip-row">
+                  ${CANNED_REPLIES.map((c, idx) => `<button type="button" class="btn ghost small-btn" data-canned-idx="${idx}">${escapeHtml(c.label)}</button>`).join("")}
+                </div>
+              </div>
+              <label class="field"><span>Your Reply (delivered live on Telegram)</span><textarea id="tk-reply-textarea" name="admin_reply" rows="3" required placeholder="Hi! We checked your account..."></textarea></label>
               <label class="field"><span>Ticket Status</span>
                 <select name="status">
                   <option value="replied" selected>Replied</option>
@@ -3374,6 +3749,12 @@
             </form>
           `,
           (body) => {
+            body.querySelectorAll("[data-canned-idx]").forEach((cBtn) => {
+              cBtn.addEventListener("click", () => {
+                const preset = CANNED_REPLIES[Number(cBtn.dataset.cannedIdx)];
+                if (preset) body.querySelector("#tk-reply-textarea").value = preset.text;
+              });
+            });
             body.querySelector("#tk-cancel").addEventListener("click", closeModal);
             body.querySelector("#tk-reply-form").addEventListener("submit", async (e) => {
               e.preventDefault();
@@ -3410,27 +3791,31 @@
       });
     });
 
-    document.getElementById("promo-create-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      try {
-        await api("/api/admin/billing/promos", {
-          method: "POST",
-          body: JSON.stringify({
-            code: fd.get("code"),
-            reward_type: fd.get("reward_type"),
-            plan_code: fd.get("plan_code"),
-            days: Number(fd.get("days") || 30),
-            credits_amount: Number(fd.get("credits_amount") || 0),
-            max_uses: Number(fd.get("max_uses") || 25),
-          }),
-        });
-        toast("Promo code created.", "ok");
-        renderBilling();
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
+    // Plans & Promos Workspace listeners
+    const promoForm = document.getElementById("promo-create-form");
+    if (promoForm) {
+      promoForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api("/api/admin/billing/promos", {
+            method: "POST",
+            body: JSON.stringify({
+              code: fd.get("code"),
+              reward_type: fd.get("reward_type"),
+              plan_code: fd.get("plan_code"),
+              days: Number(fd.get("days") || 30),
+              credits_amount: Number(fd.get("credits_amount") || 0),
+              max_uses: Number(fd.get("max_uses") || 25),
+            }),
+          });
+          toast("Promo code created.", "ok");
+          renderBilling();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
 
     els.tabContent.querySelectorAll("[data-promo-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -3458,35 +3843,84 @@
       });
     });
 
-    document.getElementById("billing-config-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      try {
-        await api("/api/admin/billing/config", {
-          method: "PATCH",
-          body: JSON.stringify({
-            currency_label: fd.get("currency_label"),
-            default_order_days: Number(fd.get("default_order_days") || 30),
-            payment_instructions: fd.get("payment_instructions"),
-            support_welcome: fd.get("support_welcome"),
-            allow_order_submissions: e.target.querySelector('[name="allow_order_submissions"]').checked,
-            allow_promo_redemption: e.target.querySelector('[name="allow_promo_redemption"]').checked,
-            allow_support_tickets: e.target.querySelector('[name="allow_support_tickets"]').checked,
-          }),
-        });
-        toast("Billing & Support configuration saved.", "ok");
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-
-    document.getElementById("new-plan-btn").addEventListener("click", () => openPlanEditorModal(null));
+    const newPlanBtn = document.getElementById("new-plan-btn");
+    if (newPlanBtn) newPlanBtn.addEventListener("click", () => openPlanEditorModal(null));
     els.tabContent.querySelectorAll("[data-edit-plan]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const plan = plans.find((x) => x.id === btn.dataset.editPlan);
         if (plan) openPlanEditorModal(plan);
       });
     });
+  }
+
+  function openPaymentMethodModal(method) {
+    const isEdit = Boolean(method);
+    const m = method || {
+      name: "",
+      account_title: "",
+      account_number: "",
+      currency: "PKR",
+      instructions: "Send amount and reply with your TRX ID / screenshot reference.",
+      sort_order: 10,
+      is_active: true,
+    };
+    openModal(
+      isEdit ? `Edit Payment Method — ${m.name}` : "Add Payment Method",
+      `
+        <form id="pm-modal-form" class="form-stack">
+          <div class="form-grid-2">
+            <label class="field"><span>Method Name</span><input name="name" value="${escapeHtml(m.name)}" placeholder="e.g. EasyPaisa, JazzCash, Meezan Bank, USDT TRC20" required /></label>
+            <label class="field"><span>Currency</span><input name="currency" value="${escapeHtml(m.currency || "PKR")}" placeholder="PKR / USD / USDT" /></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field"><span>Account / Holder Title</span><input name="account_title" value="${escapeHtml(m.account_title || "")}" placeholder="e.g. Ahsan Ali" /></label>
+            <label class="field"><span>Display Order</span><input type="number" name="sort_order" min="1" max="999" value="${m.sort_order ?? 10}" /></label>
+          </div>
+          <label class="field"><span>Account Number / IBAN / Wallet Address</span><input name="account_number" value="${escapeHtml(m.account_number || "")}" placeholder="03XX-XXXXXXX or PKXX MEZN ..." required /></label>
+          <label class="field"><span>Instructions for User</span><textarea name="instructions" rows="2" maxlength="400" placeholder="Send amount and paste TRX ID in Support Bot">${escapeHtml(m.instructions || "")}</textarea></label>
+          ${switchCardHtml({ name: "is_active", title: "Visible & Active in Telegram Bots", checked: m.is_active !== false })}
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="pm-cancel">Cancel</button>
+            <button type="submit" class="btn primary">${isEdit ? "Save Changes" : "Add Method"}</button>
+          </div>
+        </form>
+      `,
+      (body) => {
+        body.querySelector("#pm-cancel").addEventListener("click", closeModal);
+        body.querySelector("#pm-modal-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const payload = {
+            name: fd.get("name"),
+            currency: fd.get("currency"),
+            account_title: fd.get("account_title"),
+            account_number: fd.get("account_number"),
+            instructions: fd.get("instructions"),
+            sort_order: Number(fd.get("sort_order") || 10),
+            is_active: body.querySelector('[name="is_active"]').checked,
+          };
+          try {
+            if (isEdit) {
+              await api(`/api/admin/billing/payment-methods/${encodeURIComponent(m.id)}`, {
+                method: "PATCH",
+                body: JSON.stringify(payload),
+              });
+              toast(`Updated '${payload.name}'.`, "ok");
+            } else {
+              await api("/api/admin/billing/payment-methods", {
+                method: "POST",
+                body: JSON.stringify(payload),
+              });
+              toast(`Added '${payload.name}'. Now live in Telegram!`, "ok");
+            }
+            closeModal();
+            renderBilling();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    );
   }
 
   function openPlanEditorModal(plan) {

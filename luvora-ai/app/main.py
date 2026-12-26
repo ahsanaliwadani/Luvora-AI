@@ -46,15 +46,16 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.ensure_directories()
 
-    # Initialize schema & idempotent defaults
+    import asyncio
+    from app.services.ai_engine import ai_engine
+
+    # Initialize schema, idempotent defaults & restore persisted AI runtime locks
     init_db()
     with session_scope() as db:
         seed_default_plans(db)
         seed_default_characters(db)
         ensure_initial_admin(db)
-
-    import asyncio
-    from app.services.ai_engine import ai_engine
+        ai_engine.load_runtime_settings_from_db(db)
 
     bg_tasks: list[asyncio.Task] = []
 

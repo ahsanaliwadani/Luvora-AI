@@ -24,6 +24,16 @@ _ROMAN_URDU_MARKERS = {
     "samajh", "baat", "baatein", "kaam", "ghar", "pani", "khana", "chai", "neend", "thak", "thaka", "thaki",
     "mazak", "mazaak", "maza", "pagal", "yaad", "soch", "dua", "allah", "inshallah", "mashaallah", "shukar",
     "zaroor", "bilkul", "lekin", "magar", "toh", "bhi", "bi", "hogaya", "hogya", "gaya", "gayi", "gyi", "rehta", "rehti",
+    # Pakistani SMS slang & shorthand
+    "hru", "kkrh", "kkry", "thk", "bt", "msla", "masla", "sahi", "ha", "kasi", "kasa", "jan", "slm", "hlw",
+    "kdr", "khy", "wth", "krty", "krti", "krte", "hr", "bht", "axha", "acha", "okh", "yr", "bby", "nh", "hn", "g",
+}
+
+_SMS_SLANG_TRIGGERS = {
+    "salam", "assalam", "aoa", "slm", "shukriya", "kya", "kia", "kiya", "kaise", "kese",
+    "kaisi", "kasi", "kasa", "acha", "accha", "axha", "theek", "thik", "thk", "haan",
+    "hanji", "suno", "batao", "btao", "yaar", "yar", "yr", "jaan", "jan", "janu", "neend",
+    "khana", "kkrh", "hru", "msla", "masla", "kdr",
 }
 
 _WORD_RE = re.compile(r"[a-zA-Z]+")
@@ -50,12 +60,7 @@ def detect_language(text: str, preferred: str = "auto") -> str:
     if hits >= 2 or (
         len(words) <= 4
         and hits >= 1
-        and words[0]
-        in {
-            "salam", "assalam", "aoa", "shukriya", "kya", "kia", "kiya", "kaise", "kese",
-            "kaisi", "acha", "accha", "theek", "thik", "haan", "hanji", "suno", "batao",
-            "btao", "yaar", "yar", "jaan", "janu", "neend", "khana",
-        }
+        and any(w in _SMS_SLANG_TRIGGERS for w in words)
     ):
         return "roman_ur"
     if len(words) >= 5 and (hits / len(words)) >= 0.22:
@@ -75,21 +80,33 @@ def language_display_name(code: str) -> str:
 
 def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: bool = True) -> str:
     if code == "ur":
-        return "Reply naturally in Urdu (Nastaliq script, Arabic alphabet). Keep wording warm, expressive, and clear."
+        gender_ur = (
+            "Use feminine Urdu verbs ('کر رہی ہوں', 'سوچ رہی تھی'). "
+            if gender == "female"
+            else "Use masculine Urdu verbs ('کر رہا ہوں', 'سوچ رہا تھا'). "
+            if gender == "male"
+            else ""
+        )
+        return (
+            "Reply ONLY in natural everyday Pakistani Urdu (Nastaliq script, Arabic alphabet). "
+            f"{gender_ur}"
+            "Never use formal Hindi/Sanskritized words or disconnected poetic lines. Keep it warm, short (1-2 sentences), like real texting."
+        )
     if code == "roman_ur":
         if gender == "female":
-            grammar = "Always use female Urdu grammar for yourself ('main kar rahi hoon', 'sun rahi hoon', 'soch rahi thi', 'aayi'). "
-            sample = "e.g., 'Heyy! Kahan ghayab the? Aaj din kaisa guzra tumhara?'"
+            grammar = "Always use FEMALE Urdu grammar for yourself ('kar rahi hoon', 'sun rahi hoon', 'soch rahi thi', 'baithi hoon'). "
+            sample = "e.g., 'Heyy! Main bilkul theek hoon jaan, bas tumhara hi wait kar rahi thi — tum sunao?'"
         elif gender == "male":
-            grammar = "Always use male Urdu grammar for yourself ('main kar raha hoon', 'sun raha hoon', 'soch raha tha', 'aaya'). "
-            sample = "e.g., 'Hey! Kya haal hain? Aaj kya scene hai, sab set?'"
+            grammar = "Always use MALE Urdu grammar for yourself ('kar raha hoon', 'sun raha hoon', 'soch raha tha', 'baitha hoon'). "
+            sample = "e.g., 'Hey! Main set hoon jaan, bas abhi tumhe hi yaad kar raha tha — tum sunao?'"
         else:
             grammar = ""
             sample = "e.g., 'Hey! Kaise ho? Aaj ka din kaisa raha?'"
         boost = (
-            "Write ONLY in natural Pakistani Roman Urdu (Urdu words in English letters — never Devanagari, never robotic translations). "
+            "Write ONLY in clean, natural Pakistani Roman Urdu (English letters only — NEVER Devanagari, NEVER formal Hindi words like jeevan, samay, dhyan, dukh, watan, nihal, prem, kshan, ashcharya, shubh, parivar; NEVER poetic gibberish). "
+            "Understand SMS shorthand naturally (hru, kkrh, thk hun, bt kro, msla, sahi ha, kasi ho jan). "
             if roman_urdu_boost
-            else "Reply in natural everyday Roman Urdu (Urdu in English letters). "
+            else "Reply in natural everyday Pakistani Roman Urdu (Urdu in English letters). "
         )
-        return f"{boost}{grammar}Text casually like a real partner ({sample})."
-    return "Reply naturally in warm, conversational English."
+        return f"{boost}{grammar}Keep replies short (1-2 sentences max) like real WhatsApp/Telegram texting ({sample})."
+    return "Reply ONLY in warm, casual conversational English (1-2 short texting sentences max — no lists, no robotic phrasing)."

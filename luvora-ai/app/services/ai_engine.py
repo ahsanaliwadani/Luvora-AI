@@ -23,32 +23,46 @@ _MODEL_TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,120}$")
 
 RECOMMENDED_MODELS: list[dict[str, Any]] = [
     {
-        "tag": "qwen2.5:0.5b-instruct-q4_K_M",
-        "label": "Qwen 2.5 · 0.5B Instruct",
-        "ram": "~0.45 GB",
-        "speed": "Hyper-Fast",
-        "strength": "Fastest 1-OCPU reply speed · snappy casual chats",
+        "tag": "qwen2.5:3b-instruct-q4_K_M",
+        "label": "Qwen 2.5 · 3B Instruct (Recommended)",
+        "ram": "~2.10 GB",
+        "speed": "Best Quality",
+        "strength": "Cleanest Roman Urdu, Urdu Nastaliq & English on 6 GB RAM",
+    },
+    {
+        "tag": "qwen2.5:1.5b-instruct-q4_K_M",
+        "label": "Qwen 2.5 · 1.5B Instruct (Fast Backup)",
+        "ram": "~1.15 GB",
+        "speed": "Fast + Smart",
+        "strength": "Low-latency backup when 1 OCPU exceeds 15s",
+    },
+    {
+        "tag": "alina-model:latest",
+        "label": "Alina Custom (3B Anti-Gibberish)",
+        "ram": "~2.10 GB",
+        "speed": "Persona-Locked",
+        "strength": "Custom Modelfile: female Pakistani grammar + strict SMS rules",
+    },
+    {
+        "tag": "ryan-model:latest",
+        "label": "Ryan Custom (3B Anti-Gibberish)",
+        "ram": "~2.10 GB",
+        "speed": "Persona-Locked",
+        "strength": "Custom Modelfile: male Pakistani grammar + strict SMS rules",
     },
     {
         "tag": "llama3.2:1b-instruct-q4_K_M",
         "label": "Llama 3.2 · 1B Instruct",
         "ram": "~0.85 GB",
         "speed": "Ultra-Fast",
-        "strength": "Very warm, natural girlfriend/boyfriend texting rhythm",
+        "strength": "Very warm, natural English texting rhythm",
     },
     {
         "tag": "smollm2:1.7b",
         "label": "SmolLM2 · 1.7B",
         "ram": "~1.20 GB",
         "speed": "Fast",
-        "strength": "Playful expressive tone with minimal assistant stiffness",
-    },
-    {
-        "tag": "qwen2.5:1.5b-instruct-q4_K_M",
-        "label": "Qwen 2.5 · 1.5B Instruct",
-        "ram": "~1.15 GB",
-        "speed": "Fast + Smart",
-        "strength": "Best overall EN / Urdu / Roman Urdu speed-to-warmth balance",
+        "strength": "Playful expressive English dialogue",
     },
     {
         "tag": "gemma2:2b-instruct-q4_K_M",
@@ -62,16 +76,11 @@ RECOMMENDED_MODELS: list[dict[str, Any]] = [
         "label": "Llama 3.2 · 3B Instruct",
         "ram": "~2.10 GB",
         "speed": "Rich RP",
-        "strength": "Deep emotional nuance, flirting & high personality consistency",
-    },
-    {
-        "tag": "qwen2.5:3b-instruct-q4_K_M",
-        "label": "Qwen 2.5 · 3B Instruct",
-        "ram": "~2.10 GB",
-        "speed": "Deep Multilingual",
-        "strength": "Best multilingual Urdu & Roman Urdu warmth on 6 GB RAM",
+        "strength": "Deep emotional nuance & high English consistency",
     },
 ]
+
+_BLOCKED_FALLBACK_MODELS: frozenset[str] = frozenset({"qwen2.5:0.5b-instruct-q4_K_M"})
 
 
 def validate_model_tag(model_name: str) -> str:
@@ -189,6 +198,52 @@ class OllamaAIEngine:
         # Invalidate cache so new model selection applies immediately
         self._models_cache_ts = 0.0
 
+    def load_runtime_settings_from_db(self, db: Any) -> bool:
+        """Load persisted SystemSetting('ai_runtime') on startup and automatically avoid legacy 0.5B fallback."""
+        from app.models.admin import SystemSetting
+
+        row = db.get(SystemSetting, "ai_runtime")
+        if not row or not row.value_json:
+            return False
+        try:
+            stored = json.loads(row.value_json)
+            if not isinstance(stored, dict):
+                return False
+        except json.JSONDecodeError:
+            return False
+
+        primary = stored.get("primary_model")
+        fallback = stored.get("fallback_model")
+        migrated = False
+        if isinstance(primary, str) and primary.strip() in _BLOCKED_FALLBACK_MODELS:
+            primary = self.settings.ollama_primary_model
+            stored["primary_model"] = primary
+            migrated = True
+        if isinstance(fallback, str) and fallback.strip() in _BLOCKED_FALLBACK_MODELS:
+            fallback = self.settings.ollama_fallback_model
+            stored["fallback_model"] = fallback
+            migrated = True
+
+        self.update_runtime_config(
+            primary_model=primary if isinstance(primary, str) and primary.strip() else None,
+            fallback_model=fallback if isinstance(fallback, str) and fallback.strip() else None,
+            temperature=float(stored["temperature"]) if stored.get("temperature") is not None else None,
+            top_p=float(stored["top_p"]) if stored.get("top_p") is not None else None,
+            max_tokens=int(stored["max_tokens"]) if stored.get("max_tokens") is not None else None,
+            num_ctx=int(stored["num_ctx"]) if stored.get("num_ctx") is not None else None,
+            concurrency_limit=int(stored["concurrency_limit"]) if stored.get("concurrency_limit") is not None else None,
+            queue_max_size=int(stored["queue_max_size"]) if stored.get("queue_max_size") is not None else None,
+        )
+        if migrated:
+            row.value_json = json.dumps(stored)
+            db.flush()
+            logger.info(
+                "Upgraded legacy 0.5B ai_runtime setting -> primary=%s fallback=%s",
+                self.primary_model,
+                self.fallback_model,
+            )
+        return True
+
     @property
     def circuit_state(self) -> str:
         return "open" if time.monotonic() < self._circuit_open_until else "closed"
@@ -284,25 +339,29 @@ class OllamaAIEngine:
         }
 
     def _choose_model(self, installed: list[str], memory_pressure: bool) -> str | None:
-        if memory_pressure and self.fallback_model in installed:
+        if memory_pressure and self.fallback_model in installed and self.fallback_model not in _BLOCKED_FALLBACK_MODELS:
             return self.fallback_model
-        if self.primary_model in installed:
+        if self.primary_model in installed and self.primary_model not in _BLOCKED_FALLBACK_MODELS:
             return self.primary_model
-        if self.fallback_model in installed:
+        if self.fallback_model in installed and self.fallback_model not in _BLOCKED_FALLBACK_MODELS:
             return self.fallback_model
-        # Fallback safely to any fast installed companion model if exact configured tag isn't present
+        # Never auto-fallback to broken 0.5B model; prioritize clean multilingual models first
         for candidate in (
-            "qwen2.5:1.5b-instruct-q4_K_M",
-            "llama3.2:1b-instruct-q4_K_M",
-            "qwen2.5:0.5b-instruct-q4_K_M",
-            "smollm2:1.7b",
-            "llama3.2:3b-instruct-q4_K_M",
             "qwen2.5:3b-instruct-q4_K_M",
+            "qwen2.5:1.5b-instruct-q4_K_M",
+            "alina-model:latest",
+            "ryan-model:latest",
+            "llama3.2:3b-instruct-q4_K_M",
             "gemma2:2b-instruct-q4_K_M",
+            "smollm2:1.7b",
+            "llama3.2:1b-instruct-q4_K_M",
         ):
             if candidate in installed:
                 return candidate
-        return installed[0] if installed else None
+        safe_installed = [m for m in installed if m not in _BLOCKED_FALLBACK_MODELS]
+        if safe_installed:
+            return safe_installed[0]
+        return None
 
     def get_pull_status(self) -> dict[str, Any]:
         return dict(self._pull_state)
@@ -463,7 +522,7 @@ class OllamaAIEngine:
                     "temperature": temperature_override if temperature_override is not None else self.temperature,
                     "top_p": self.top_p,
                     "top_k": 36,
-                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.16,
+                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.15,
                     "num_batch": 128,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,

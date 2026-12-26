@@ -308,15 +308,71 @@ def test_safety_boundaries_remain_strict():
     assert detect_unsafe_request("Aaj mera din acha nahi tha.") is None
 
 
-def test_recommended_models_and_tag_validation():
+def test_recommended_models_and_tag_validation(db):
+    import json
+    from app.models.admin import SystemSetting
+    from app.services.ai_engine import OllamaAIEngine
+    from app.services.language import detect_language, language_instruction
+
     tags = {m["tag"] for m in RECOMMENDED_MODELS}
-    assert {"qwen2.5:0.5b-instruct-q4_K_M", "llama3.2:1b-instruct-q4_K_M", "smollm2:1.7b", "qwen2.5:1.5b-instruct-q4_K_M"}.issubset(tags)
-    assert validate_model_tag("llama3.2:1b-instruct-q4_K_M") == "llama3.2:1b-instruct-q4_K_M"
+    assert {
+        "qwen2.5:3b-instruct-q4_K_M",
+        "qwen2.5:1.5b-instruct-q4_K_M",
+        "alina-model:latest",
+        "ryan-model:latest",
+        "llama3.2:1b-instruct-q4_K_M",
+    }.issubset(tags)
+    assert "qwen2.5:0.5b-instruct-q4_K_M" not in tags
+    assert validate_model_tag("qwen2.5:3b-instruct-q4_K_M") == "qwen2.5:3b-instruct-q4_K_M"
+    assert validate_model_tag("alina-model:latest") == "alina-model:latest"
     try:
         validate_model_tag("llama3; rm -rf /")
         assert False, "Unsafe model tag should be rejected"
     except ValueError:
         pass
+
+    # Verify _choose_model never selects 0.5B fallback even if present
+    eng = OllamaAIEngine()
+    assert eng._choose_model(["qwen2.5:0.5b-instruct-q4_K_M"], memory_pressure=False) is None
+    assert (
+        eng._choose_model(["qwen2.5:0.5b-instruct-q4_K_M", "qwen2.5:1.5b-instruct-q4_K_M"], memory_pressure=True)
+        == "qwen2.5:1.5b-instruct-q4_K_M"
+    )
+    assert (
+        eng._choose_model(["qwen2.5:0.5b-instruct-q4_K_M", "qwen2.5:3b-instruct-q4_K_M"], memory_pressure=False)
+        == "qwen2.5:3b-instruct-q4_K_M"
+    )
+
+    # Verify legacy 0.5B ai_runtime row in SQLite gets upgraded automatically on startup
+    db.add(
+        SystemSetting(
+            key="ai_runtime",
+            category="ai",
+            value_json=json.dumps(
+                {
+                    "primary_model": "qwen2.5:0.5b-instruct-q4_K_M",
+                    "fallback_model": "qwen2.5:0.5b-instruct-q4_K_M",
+                    "temperature": 0.45,
+                    "top_p": 0.85,
+                    "max_tokens": 90,
+                    "num_ctx": 2048,
+                }
+            ),
+        )
+    )
+    db.flush()
+    assert eng.load_runtime_settings_from_db(db) is True
+    assert eng.primary_model == "qwen2.5:3b-instruct-q4_K_M"
+    assert eng.fallback_model == "qwen2.5:1.5b-instruct-q4_K_M"
+
+    # Verify Pakistani SMS slang detection & anti-Hindi prompt instructions
+    assert detect_language("hru kasi ho jan") == "roman_ur"
+    assert detect_language("kkrh? thk hun bt kro") == "roman_ur"
+    assert detect_language("msla nahi sahi ha") == "roman_ur"
+    ru_inst = language_instruction("roman_ur", gender="female", roman_urdu_boost=True)
+    assert "jeevan" in ru_inst and "kar rahi hoon" in ru_inst
+    ur_inst = language_instruction("ur", gender="male")
+    assert "کر رہا ہوں" in ur_inst
 
 
 def test_admin_preference_gender_filter_catalog_and_brand_removed(client, db):

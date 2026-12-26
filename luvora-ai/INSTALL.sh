@@ -33,12 +33,12 @@ fi
 # 2. Detect RAM
 TOTAL_RAM_MB="$(free -m | awk '/^Mem:/{print $2}')"
 echo "[2/13] Total RAM: ${TOTAL_RAM_MB} MB"
-if (( TOTAL_RAM_MB < 3500 )); then
-  PRIMARY_MODEL="qwen2.5:0.5b-instruct-q4_K_M"
+if (( TOTAL_RAM_MB < 4500 )); then
+  PRIMARY_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
   FALLBACK_MODEL="llama3.2:1b-instruct-q4_K_M"
 else
-  PRIMARY_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
-  FALLBACK_MODEL="qwen2.5:0.5b-instruct-q4_K_M"
+  PRIMARY_MODEL="qwen2.5:3b-instruct-q4_K_M"
+  FALLBACK_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
 fi
 echo "       Selected primary model: ${PRIMARY_MODEL}"
 echo "       Selected fallback model: ${FALLBACK_MODEL}"

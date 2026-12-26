@@ -502,7 +502,7 @@ def _build_subscribe_payload(db, user, *, bot_key: str) -> tuple[str, "InlineKey
     from sqlalchemy import select
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from app.models.billing import Plan
-    from app.services.support_service import get_billing_config
+    from app.services.support_service import format_payment_methods_text, get_billing_config
 
     settings = get_settings()
     billing_cfg = get_billing_config(db)
@@ -527,9 +527,12 @@ def _build_subscribe_payload(db, user, *, bot_key: str) -> tuple[str, "InlineKey
         if p.code != "free" and billing_cfg.get("allow_order_submissions", True):
             rows.append([InlineKeyboardButton(f"Activate {p.name} ({price})", callback_data=f"csub:buy:{p.code}")])
 
+    methods_txt = format_payment_methods_text(db)
+    if methods_txt:
+        lines.append(f"\n💳 Payment Methods:\n{methods_txt}")
     pay_note = str(billing_cfg.get("payment_instructions") or "").strip()
     if pay_note:
-        lines.append(f"\n💳 Payment Info:\n{pay_note}")
+        lines.append(f"\nℹ️ {pay_note}")
 
     support_u = (settings.support_bot_username or "").strip().lstrip("@")
     if support_u:
@@ -1317,15 +1320,17 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         if data.startswith("csub:buy:"):
             from sqlalchemy import select
             from app.models.billing import Plan
-            from app.services.support_service import get_billing_config
+            from app.services.support_service import format_payment_methods_text, get_billing_config
 
             plan_code = data.split(":", 2)[2]
             billing_cfg = get_billing_config(db)
+            methods_txt = format_payment_methods_text(db)
             plan = db.scalar(select(Plan).where(Plan.code == plan_code))
             price_txt = f"${plan.price_usd_cents / 100:.2f}" if plan and plan.price_usd_cents else plan_code.title()
             context.user_data["companion_sub_state"] = f"awaiting_payment:{plan_code}"
             await query.edit_message_text(
                 f"💳 Activate {plan.name if plan else plan_code.title()} ({price_txt})\n\n"
+                f"{methods_txt}\n\n"
                 f"{billing_cfg.get('payment_instructions', '')}\n\n"
                 "Send your Payment Method + Transaction ID in your next message (e.g. EasyPaisa TRX12345).",
                 reply_markup=back_to_menu_keyboard(),
