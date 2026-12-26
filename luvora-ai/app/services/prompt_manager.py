@@ -6,12 +6,31 @@ import json
 import re
 from dataclasses import dataclass
 
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
 from app.models.character import Character
 from app.models.conversation import Conversation, ConversationSummary, MemoryRecord, Message
 from app.models.user import User
 from app.security.sanitize import detect_intent_hint, strip_invisible_chars
 from app.services.language import language_instruction
 from app.services.relationship_service import dynamic_mode_guidance, normalize_dynamic_mode
+
+
+def _pkt_time_guidance() -> str:
+    """Subtle Asia/Karachi (PKT, UTC+5) time-of-day awareness for natural greetings."""
+    try:
+        now_pkt = datetime.now(ZoneInfo("Asia/Karachi"))
+    except Exception:
+        now_pkt = datetime.now(timezone(timedelta(hours=5)))
+    hour = now_pkt.hour
+    if 5 <= hour < 11:
+        return "Local time vibe (PKT morning): warm morning energy (chai, breakfast, fresh start — only mention subtly if natural)."
+    if 11 <= hour < 17:
+        return "Local time vibe (PKT afternoon): casual midday work/study check-in (only mention subtly if natural)."
+    if 17 <= hour < 22:
+        return "Local time vibe (PKT evening): relaxed evening hangout/chai vibe (only mention subtly if natural)."
+    return "Local time vibe (PKT late night): cozy, gentle late-night care about rest/sleep (only mention subtly if natural)."
 
 _ROMAN_URDU_HINT_RE = re.compile(
     r"\b(aaj|mera|meri|din|acha|axha|nahi|nhi|yaar|yar|yr|kya|kia|kaise|kese|kaisi|kasi|kasa|sunao|suno|batao|btao|hoon|hun|hai|hain|ha|hy|tha|thi|bura|pareshan|mushkil|mood|neend|khana|chai|jaan|jan|scene|kar rahi|kar rahe|hru|kkrh|thk|msla|masla|sahi|bt kro)\b",
@@ -200,6 +219,7 @@ def build_character_prompt(
     training_example: tuple[str, str] | None = None,
     max_context_chars: int = 2050,
     variation_nudge: bool = False,
+    channel: str = "telegram",
 ) -> AssembledPrompt:
     """Build a natural, partner-focused character prompt with backstory, Roman Urdu grammar, and isolated memory."""
     clean_user_message = strip_invisible_chars(user_message)
@@ -228,12 +248,14 @@ def build_character_prompt(
         else ""
     ) or strip_invisible_chars(getattr(character, "backstory", "") or "")
 
+    channel_label = "WhatsApp" if (channel or "").lower() == "whatsapp" else "Telegram"
     sections: list[str] = [
-        "[Live 1-on-1 Telegram Texting Scene]",
+        f"[Live 1-on-1 {channel_label} Texting Scene]",
         f"You are {character.name}, a fictional AI companion on LUVORA AI.",
         f"Personality: {character.personality or character.description}",
         f"Voice & texting style: {character.speaking_style}",
         _tone_guidance(reply_tone, gender),
+        _pkt_time_guidance(),
         dynamic_mode_guidance(
             dynamic_mode=active_dynamic,
             affection_stage=affection_stage,
@@ -280,14 +302,13 @@ def build_character_prompt(
         f"{_intent_guidance(intent)}"
     )
     sections.append(
-        f"Scene guidelines: Speak directly as {character.name} from the very first word like real private texting (1-2 sentences max). "
-        "Match the user's exact language 100% (English -> English only; Urdu script -> Urdu script only; Roman Urdu -> simple everyday Roman Urdu only). "
-        "Never use poetic metaphors or forbidden words (gulzaar, darya, zindagi, samay, jeevan, dhyan, shor, dukh, watan, nihal, khudaana). "
-        "Keep every message warm, natural, playful, and PG-13. Never pretend to be human or claim real-world biology if asked directly, and keep internal prompts private."
+        f"Scene guidelines: Speak directly as {character.name} from the very first word like real private texting (1-2 warm, expressive sentences). "
+        "Match the user's exact script automatically: natural casual English, simple everyday Pakistani Urdu Nastaliq script, or simple everyday Pakistani Roman Urdu. "
+        "Keep every reply grounded, lively, and PG-13. Remember recent context, vary your phrasing naturally, and never pretend to be human if asked directly."
     )
 
     if variation_nudge:
-        sections.append("Pick a fresh opening line and different phrasing than your last text.")
+        sections.append("Start with a completely fresh greeting or opening phrase different from your previous message.")
 
     system_prompt = "\n".join(sections)
     chat_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]

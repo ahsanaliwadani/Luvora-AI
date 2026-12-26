@@ -24,6 +24,7 @@ from app.telegram.handlers.commands import (
     cmd_credits,
     cmd_help,
     cmd_language,
+    cmd_link,
     cmd_memory,
     cmd_menu,
     cmd_privacy,
@@ -56,6 +57,7 @@ BOT_COMMANDS = [
     BotCommand("profile", "Bond meter, stats & quota"),
     BotCommand("memory", "View or clear saved memories"),
     BotCommand("language", "English / Urdu / Roman Urdu"),
+    BotCommand("link", "Link WhatsApp to share VIP"),
     BotCommand("settings", "Reply length & preferences"),
     BotCommand("reset", "Start a fresh chat"),
     BotCommand("help", "Quick guide"),
@@ -67,6 +69,7 @@ SUPPORT_COMMANDS = [
     BotCommand("subscribe", "Upgrade plan / submit payment"),
     BotCommand("redeem", "Redeem promo or coupon code"),
     BotCommand("status", "Check active plan & credits"),
+    BotCommand("link", "Link WhatsApp to share VIP"),
     BotCommand("human", "Talk to Human Admin"),
     BotCommand("ticket", "Open a support ticket"),
     BotCommand("help", "Support & billing guide"),
@@ -98,6 +101,7 @@ def _attach_handlers(app: Application, bot_key: str = "default") -> None:
             "ticket": cmd_support_ticket,
             "support": cmd_support_ticket,
             "human": cmd_support_human,
+            "link": cmd_link,
         }
         for name, handler in support_map.items():
             app.add_handler(CommandHandler(name, handler))
@@ -126,6 +130,7 @@ def _attach_handlers(app: Application, bot_key: str = "default") -> None:
         "redeem": cmd_redeem,
         "credits": cmd_credits,
         "support": cmd_support,
+        "link": cmd_link,
         "vibe": cmd_vibe,
         "story": cmd_story,
     }

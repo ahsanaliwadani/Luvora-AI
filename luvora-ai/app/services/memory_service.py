@@ -21,6 +21,18 @@ _INTEREST_RE = re.compile(
     re.IGNORECASE,
 )
 _STYLE_RE = re.compile(r"\b(?:keep replies|please reply|talk to me)\s+(short|brief|detailed|calm|funny|casual)\b", re.IGNORECASE)
+_CITY_RE = re.compile(
+    r"\b(?:i live in|i am from|i'm from|from|main .* se hoon|mein .* se hun|rehta hoon|rehti hoon)\s+([A-Za-z][A-Za-z ]{2,24})\b",
+    re.IGNORECASE,
+)
+_SIMPLE_CITY_RE = re.compile(
+    r"\b(?:lahore|karachi|islamabad|rawalpindi|faisalabad|multan|peshawar|quetta|sialkot|gujranwala|hyderabad|abbottabad|bahawalpur|dubai|london|toronto|riyadh|jeddah)\b",
+    re.IGNORECASE,
+)
+_MOOD_RE = re.compile(
+    r"\b(?:feeling|i feel|mood is|mood|aaj bohot|bohat)\s+(happy|excited|sad|tired|exhausted|stressed|bored|angry|lonely|great|good|off|down|udaas|pareshan|khush|thak(?:a|i)?)\b",
+    re.IGNORECASE,
+)
 
 
 def list_user_memories(
@@ -170,6 +182,43 @@ def extract_and_store_memories(
             )
             if rec:
                 saved.append(rec)
+
+    match_city = _SIMPLE_CITY_RE.search(user_text) or _CITY_RE.search(user_text)
+    if match_city:
+        city_val = match_city.group(0 if match_city.re is _SIMPLE_CITY_RE else 1).strip(" .,'\"").title()
+        if 3 <= len(city_val) <= 28 and city_val.lower() not in {"here", "there", "home", "work", "office", "now"}:
+            rec = save_memory(
+                db,
+                user_id=user.id,
+                character_id=None,
+                bot_key=norm_bot,
+                category="profile",
+                memory_key="city",
+                memory_value=city_val,
+                source="extracted",
+                confidence=0.8,
+                max_items=max_items,
+            )
+            if rec:
+                saved.append(rec)
+
+    match_mood = _MOOD_RE.search(user_text)
+    if match_mood:
+        mood_val = match_mood.group(1).strip().lower()
+        rec = save_memory(
+            db,
+            user_id=user.id,
+            character_id=character_id,
+            bot_key=norm_bot,
+            category="mood",
+            memory_key="recent_mood",
+            memory_value=mood_val,
+            source="extracted",
+            confidence=0.72,
+            max_items=max_items,
+        )
+        if rec:
+            saved.append(rec)
 
     match_style = _STYLE_RE.search(user_text)
     if match_style:

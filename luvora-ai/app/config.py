@@ -69,11 +69,19 @@ class Settings(BaseSettings):
     ollama_queue_max_size: int = Field(default=10, ge=1, le=100)
     ollama_num_ctx: int = Field(default=1024, ge=256, le=8192)
     ollama_num_threads: int = Field(default=0, ge=0, le=16)  # 0 = auto-detect host CPUs
-    ollama_temperature: float = Field(default=0.35, ge=0.0, le=2.0)
-    ollama_top_p: float = Field(default=0.8, ge=0.1, le=1.0)
-    ollama_max_tokens: int = Field(default=75, ge=32, le=1024)
+    ollama_temperature: float = Field(default=0.55, ge=0.0, le=2.0)
+    ollama_top_p: float = Field(default=0.9, ge=0.1, le=1.0)
+    ollama_max_tokens: int = Field(default=70, ge=32, le=1024)
     ollama_ram_warn_percent: int = Field(default=90, ge=50, le=98)
     ollama_keep_alive: str = "-1"
+
+    # Self-hosted WhatsApp Channel (WAHA — NOWEB engine, ~120MB RAM)
+    whatsapp_enabled: bool = False
+    waha_base_url: str = "http://127.0.0.1:3000"
+    waha_session: str = "default"
+    waha_api_key: str = ""
+    waha_webhook_secret: str = ""
+    waha_rate_limit_per_user_per_minute: int = Field(default=15, ge=1, le=60)
 
     # Context & Memory
     context_max_messages: int = Field(default=10, ge=2, le=40)
@@ -115,10 +123,10 @@ class Settings(BaseSettings):
             return ""
         return str(value).strip().rstrip("/")
 
-    @field_validator("ollama_host", mode="before")
+    @field_validator("ollama_host", "waha_base_url", mode="before")
     @classmethod
     def clean_ollama_host(cls, value: str | None) -> str:
-        return (value or "http://127.0.0.1:11434").strip().rstrip("/")
+        return (value or "").strip().rstrip("/")
 
     @property
     def allowed_hosts_list(self) -> list[str]:

@@ -691,15 +691,39 @@
 
   // ==================== BOTS & BROADCAST ====================
   async function renderBots() {
-    const [data, history] = await Promise.all([
+    const [data, history, waStatus] = await Promise.all([
       api("/api/admin/bots"),
       api("/api/admin/telegram/broadcasts?limit=12").catch(() => ({ items: [] })),
+      api("/api/admin/whatsapp/status").catch(() => ({ reachable: false, status: "OFFLINE", linked_users: 0, session: "default" })),
     ]);
     const bots = data.bots || [];
     const models = data.available_models || [];
     const broadcasts = history.items || [];
+    const waState = String(waStatus.status || "OFFLINE").toUpperCase();
+    const waConnected = waState === "WORKING";
+    const waNeedsQr = waState === "SCAN_QR_CODE" || waState === "STARTING";
 
     els.tabContent.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>WhatsApp Channel (Self-Hosted WAHA)</h3>
+            <div class="card-sub">Free zero-fee WhatsApp NOWEB gateway on <span class="mono">127.0.0.1:3000</span> — unified with Telegram VIP plans via <span class="mono">/link</span>.</div>
+          </div>
+          <span class="${waConnected ? "status-ok" : (waNeedsQr ? "status-warn" : "status-err")} mono small">${escapeHtml(waState)}</span>
+        </div>
+        <div class="kv-list" style="margin-bottom:14px;">
+          <div class="kv-row"><span class="kv-key">Session</span><span class="kv-val mono">${escapeHtml(waStatus.session || "default")} (${escapeHtml(waStatus.engine || "NOWEB")})</span></div>
+          <div class="kv-row"><span class="kv-key">Connected Number</span><span class="kv-val mono">${waStatus.me_id ? escapeHtml(waStatus.me_id.split("@")[0]) : "Not paired yet"}</span></div>
+          <div class="kv-row"><span class="kv-key">WhatsApp Users</span><span class="kv-val mono">${waStatus.linked_users || 0}</span></div>
+        </div>
+        <div class="row-actions wrap">
+          <button type="button" class="btn primary small-btn" id="wa-qr-btn">Scan QR Code</button>
+          <button type="button" class="btn secondary small-btn" id="wa-restart-btn">Restart WhatsApp Session</button>
+          <button type="button" class="btn ghost small-btn" id="wa-refresh-btn">Refresh Status</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <div>
@@ -713,10 +737,18 @@
           </div>
         </div>
 
-        <div class="broadcast-grid">
+          <div class="broadcast-grid">
           <form id="broadcast-form" class="form-stack">
             <input type="hidden" name="bot_key" id="bc-bot-key" value="${escapeHtml(state.broadcastBot)}" />
-            <div class="form-grid-3">
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Delivery Channel</span>
+                <select name="channel" id="bc-channel">
+                  <option value="telegram" selected>Telegram Only</option>
+                  <option value="whatsapp">WhatsApp Only (WAHA)</option>
+                  <option value="both">Both Telegram &amp; WhatsApp</option>
+                </select>
+              </label>
               <label class="field">
                 <span>User Segment</span>
                 <select name="segment" id="bc-segment">
@@ -726,6 +758,8 @@
                   <option value="active_vip">Active VIPs</option>
                 </select>
               </label>
+            </div>
+            <div class="form-grid-2">
               <label class="field">
                 <span>Recency</span>
                 <select name="audience" id="bc-audience">
@@ -1016,26 +1050,70 @@
       })()}
     `;
 
+    // WhatsApp Control Card listeners
+    const waRefreshBtn = document.getElementById("wa-refresh-btn");
+    if (waRefreshBtn) waRefreshBtn.addEventListener("click", () => renderBots());
+    const waQrBtn = document.getElementById("wa-qr-btn");
+    if (waQrBtn) {
+      waQrBtn.addEventListener("click", () => {
+        openModal(
+          "Scan WhatsApp QR Code (WAHA)",
+          `
+            <p class="soft small" style="margin:0 0 10px;">Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code:</p>
+            <div style="text-align:center;background:#fff;padding:12px;border-radius:10px;">
+              <img class="proof-preview-img" src="/api/admin/whatsapp/qr?ts=${Date.now()}" alt="WhatsApp QR Code (if blank, session may already be WORKING or WAHA offline)" />
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn secondary" id="wa-qr-reload">Refresh QR</button>
+              <button type="button" class="btn ghost" id="wa-qr-close">Close</button>
+            </div>
+          `,
+          (mbody) => {
+            mbody.querySelector("#wa-qr-close").addEventListener("click", closeModal);
+            mbody.querySelector("#wa-qr-reload").addEventListener("click", () => {
+              mbody.querySelector("img").src = `/api/admin/whatsapp/qr?ts=${Date.now()}`;
+            });
+          }
+        );
+      });
+    }
+    const waRestartBtn = document.getElementById("wa-restart-btn");
+    if (waRestartBtn) {
+      waRestartBtn.addEventListener("click", async () => {
+        waRestartBtn.disabled = true;
+        try {
+          const res = await api("/api/admin/whatsapp/restart", { method: "POST" });
+          toast(res.ok ? "WhatsApp session restarted." : `Restart failed: ${res.error || "WAHA offline"}`, res.ok ? "ok" : "err");
+          renderBots();
+        } catch (err) {
+          toast(err.message, "err");
+          waRestartBtn.disabled = false;
+        }
+      });
+    }
+
     // Broadcast target selector
     const botKeyInput = document.getElementById("bc-bot-key");
     const reachTarget = document.getElementById("bc-reach-target");
     const reachSummary = document.getElementById("bc-reach-summary");
     const bcMsg = document.getElementById("bc-message");
     const bcCharCount = document.getElementById("bc-char-count");
+    const bcChannel = document.getElementById("bc-channel");
 
     const runBroadcastPreview = async (silentOnEmpty = false) => {
       const text = (bcMsg.value || "").trim() || "Preview message";
       const target = botKeyInput.value || "all";
+      const channel = (bcChannel && bcChannel.value) || "telegram";
       const audience = document.getElementById("bc-audience").value || "all";
       const segment = document.getElementById("bc-segment").value || "all";
       try {
         const res = await api("/api/admin/telegram/broadcast", {
           method: "POST",
-          body: JSON.stringify({ message: text, bot_key: target, audience, segment, dry_run: true }),
+          body: JSON.stringify({ message: text, channel, bot_key: target, audience, segment, dry_run: true }),
         });
         const pb = res.per_bot_recipients || {};
-        const breakdown = Object.entries(pb).map(([k, cnt]) => `${botLabel(k)}: ${cnt}`).join(" · ");
-        reachSummary.innerHTML = `<strong class="mono">${res.recipients}</strong> active delivery target(s)${breakdown ? ` <span class="mono">(${escapeHtml(breakdown)})</span>` : ""} · Segment: <strong>${escapeHtml(segment.replace("_", " "))}</strong>.`;
+        const breakdown = Object.entries(pb).map(([k, cnt]) => `${k === "whatsapp" ? "WhatsApp" : botLabel(k)}: ${cnt}`).join(" · ");
+        reachSummary.innerHTML = `<strong class="mono">${res.recipients}</strong> active delivery target(s)${breakdown ? ` <span class="mono">(${escapeHtml(breakdown)})</span>` : ""} · Channel: <strong>${escapeHtml(channel)}</strong> · Segment: <strong>${escapeHtml(segment.replace("_", " "))}</strong>.`;
       } catch (err) {
         if (!silentOnEmpty) reachSummary.innerHTML = `<span class="status-err">${escapeHtml(err.message)}</span>`;
       }
@@ -1051,6 +1129,7 @@
       });
     });
 
+    if (bcChannel) bcChannel.addEventListener("change", () => runBroadcastPreview(true));
     document.getElementById("bc-audience").addEventListener("change", () => runBroadcastPreview(true));
     document.getElementById("bc-segment").addEventListener("change", () => runBroadcastPreview(true));
 
@@ -1075,6 +1154,7 @@
       const fd = new FormData(e.target);
       const msg = String(fd.get("message") || "").trim();
       const botKey = String(fd.get("bot_key") || "all");
+      const channel = String(fd.get("channel") || "telegram");
       const audience = String(fd.get("audience") || "all");
       const segment = String(fd.get("segment") || "all");
       const imageUrl = String(fd.get("image_url") || "").trim();
@@ -1084,9 +1164,9 @@
       const silent = Boolean(document.getElementById("bc-silent").checked);
 
       openModal(
-        `Confirm Broadcast — ${botLabel(botKey)}`,
+        `Confirm Broadcast — ${channel === "whatsapp" ? "WhatsApp" : (channel === "both" ? "Telegram + WhatsApp" : botLabel(botKey))}`,
         `
-          <p class="soft" style="margin:0;">Deliver this message to <strong>${escapeHtml(segment.replace("_", " "))}</strong> on <strong>${escapeHtml(botLabel(botKey))}</strong> (${escapeHtml(audience.replace("_", " "))}, rate-limited ~20 msgs/sec)?</p>
+          <p class="soft" style="margin:0;">Deliver this message to <strong>${escapeHtml(segment.replace("_", " "))}</strong> on <strong>${escapeHtml(channel)}</strong> (${escapeHtml(audience.replace("_", " "))})?</p>
           <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
           ${imageUrl ? `<div class="muted small mono">Image: ${escapeHtml(imageUrl)}</div>` : ""}
           ${ctaText && ctaUrl ? `<div class="muted small mono">CTA Button: [${escapeHtml(ctaText)}] → ${escapeHtml(ctaUrl)}</div>` : ""}
@@ -1105,6 +1185,7 @@
                 method: "POST",
                 body: JSON.stringify({
                   message: msg,
+                  channel,
                   bot_key: botKey,
                   audience,
                   segment,

@@ -251,6 +251,7 @@ async def handle_user_message(
     text: str,
     bot_key: str = "default",
     engine_client: OllamaAIEngine | None = None,
+    channel: str = "telegram",
 ) -> TurnResponse:
     """Process one conversational message end-to-end with strict safety, bot isolation, and honesty guarantees."""
     settings = get_settings()
@@ -313,12 +314,21 @@ async def handle_user_message(
             error_code="user_rate_limit",
         )
 
-    # Daily quota check
-    within_quota, used_today, daily_limit, _ = check_daily_quota(db, user.id)
+    # Daily quota check + warm smart upsell for Free tier
+    within_quota, used_today, daily_limit, active_plan = check_daily_quota(db, user.id)
     if not within_quota:
+        upgrade_cmd = "plans" if (channel or "").lower() == "whatsapp" else "/plans"
+        if active_plan.code == "free":
+            upsell = (
+                f"Hey! We hit today's free limit ({used_today}/{daily_limit} messages) — "
+                f"I loved chatting with you 💕\nReply {upgrade_cmd} to unlock VIP with way more daily messages & deeper memory, "
+                "or wait until midnight UTC when your free messages reset!"
+            )
+        else:
+            upsell = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit}). Your quota resets at UTC midnight."
         return TurnResponse(
             ok=False,
-            reply_text=f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit}). Your quota resets at UTC midnight.",
+            reply_text=upsell,
             character_name=character.name,
             error_code="quota_exceeded",
         )
@@ -445,6 +455,7 @@ async def handle_user_message(
         roman_urdu_boost=roman_urdu_boost,
         training_notes=trained.notes_text,
         training_example=trained.matched_example,
+        channel=channel,
     )
 
     # Execute local AI inference — NEVER fabricate a reply on failure
@@ -486,6 +497,7 @@ async def handle_user_message(
             roman_urdu_boost=roman_urdu_boost,
             training_notes=trained.notes_text,
             training_example=trained.matched_example,
+            channel=channel,
         )
         base_temp = float(bot_temp) if bot_temp is not None else engine.temperature
         retry_kwargs: dict = {

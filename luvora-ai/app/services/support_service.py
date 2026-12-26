@@ -573,13 +573,20 @@ def review_subscription_order(
         )
         plan = db.scalar(select(Plan).where(Plan.code == order.plan_code))
         if plan and plan.monthly_credits > 0:
+            from app.models.admin import AdminUser
+
+            credit_actor: str | None = actor_admin_id
+            credit_reason = f"{plan.name} subscription activated ({days}d)"
+            if actor_admin_id and (actor_admin_id.startswith("tg:") or db.get(AdminUser, actor_admin_id) is None):
+                credit_actor = None
+                credit_reason = f"{credit_reason} [approved by {actor_admin_id}]"
             adjust_credits(
                 db,
                 user_id=order.user_id,
                 amount=plan.monthly_credits,
-                reason=f"{plan.name} subscription activated ({days}d)",
+                reason=credit_reason,
                 tx_type="grant",
-                actor_admin_id=actor_admin_id,
+                actor_admin_id=credit_actor,
                 reference_id=f"order:{order.id}",
             )
 

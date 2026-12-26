@@ -1542,6 +1542,7 @@ async def admin_telegram_broadcast(
     text = str(body.get("message", "")).strip()
     dry_run = bool(body.get("dry_run", True))
     raw_bot = str(body.get("bot_key", "all")).strip().lower()
+    channel = str(body.get("channel", "telegram")).strip().lower()
     audience = str(body.get("audience", "all")).strip().lower()
     segment = str(body.get("segment", "all")).strip().lower()
     parse_mode_raw = str(body.get("parse_mode", "plain")).strip()
@@ -1552,6 +1553,8 @@ async def admin_telegram_broadcast(
 
     if raw_bot not in {"all", *ALL_BOT_KEYS}:
         raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, support, or default.")
+    if channel not in {"telegram", "whatsapp", "both"}:
+        raise HTTPException(status_code=400, detail="channel must be telegram, whatsapp, or both.")
     if audience not in {"all", "active_7d", "active_24h"}:
         raise HTTPException(status_code=400, detail="audience must be all, active_7d, or active_24h.")
     if segment not in {"all", "free", "expired_vip", "active_vip"}:
@@ -1656,18 +1659,57 @@ async def admin_telegram_broadcast(
                         deliveries.append(pair)
                         per_bot_counts[bk] = per_bot_counts.get(bk, 0) + 1
 
+    # Collect optional WhatsApp recipients when channel is whatsapp or both
+    wa_phones: list[str] = []
+    if channel in {"whatsapp", "both"}:
+        wa_stmt = select(User).where(User.status == "active", User.whatsapp_phone.is_not(None))
+        if audience == "active_7d":
+            wa_stmt = wa_stmt.where(User.last_active_at >= datetime.now(timezone.utc) - timedelta(days=7))
+        elif audience == "active_24h":
+            wa_stmt = wa_stmt.where(User.last_active_at >= datetime.now(timezone.utc) - timedelta(hours=24))
+        for wu in db.scalars(wa_stmt).all():
+            if not wu.whatsapp_phone:
+                continue
+            if segment != "all":
+                plan, sub = get_active_plan_for_user(db, wu.id)
+                is_vip = plan.code not in {"free", "admin"} and sub is not None
+                if segment == "active_vip" and not is_vip:
+                    continue
+                if segment == "free" and is_vip:
+                    continue
+                if segment == "expired_vip":
+                    has_exp = bool(
+                        not is_vip
+                        and db.scalar(
+                            select(func.count(Subscription.id)).where(
+                                Subscription.user_id == wu.id,
+                                Subscription.status == "expired",
+                            )
+                        )
+                    )
+                    if not has_exp:
+                        continue
+            wa_phones.append(wu.whatsapp_phone)
+
+    if channel == "whatsapp":
+        deliveries = []
+        per_bot_counts = {"whatsapp": len(wa_phones)}
+    elif channel == "both":
+        per_bot_counts["whatsapp"] = len(wa_phones)
+
     if dry_run:
         return {
             "dry_run": True,
+            "channel": channel,
             "bot_key": raw_bot,
             "audience": audience,
             "segment": segment,
-            "recipients": len(deliveries),
+            "recipients": len(deliveries) + len(wa_phones),
             "per_bot_recipients": per_bot_counts,
         }
 
     available_senders = {k: (k in tg_apps or bool(settings.bot_token_for(k))) for k in target_keys}
-    if not any(available_senders.values()):
+    if channel in {"telegram", "both"} and not any(available_senders.values()) and not wa_phones:
         raise HTTPException(
             status_code=503,
             detail="No Telegram bots are configured. Add ALINA_BOT_TOKEN / RYAN_BOT_TOKEN in .env.",
@@ -1695,22 +1737,26 @@ async def admin_telegram_broadcast(
             if tg_app is not None:
                 try:
                     if safe_image_url:
-                        await tg_app.bot.send_photo(
-                            chat_id=chat_id,
-                            photo=safe_image_url,
-                            caption=text[:1024],
-                            parse_mode=tg_parse_mode,
-                            disable_notification=silent,
-                            reply_markup=tg_markup,
-                        )
+                        send_photo_kwargs: dict[str, Any] = {
+                            "chat_id": chat_id,
+                            "photo": safe_image_url,
+                            "caption": text[:1024],
+                            "parse_mode": tg_parse_mode,
+                            "disable_notification": silent,
+                        }
+                        if tg_markup is not None:
+                            send_photo_kwargs["reply_markup"] = tg_markup
+                        await tg_app.bot.send_photo(**send_photo_kwargs)
                     else:
-                        await tg_app.bot.send_message(
-                            chat_id=chat_id,
-                            text=text,
-                            parse_mode=tg_parse_mode,
-                            disable_notification=silent,
-                            reply_markup=tg_markup,
-                        )
+                        send_msg_kwargs: dict[str, Any] = {
+                            "chat_id": chat_id,
+                            "text": text,
+                            "parse_mode": tg_parse_mode,
+                            "disable_notification": silent,
+                        }
+                        if tg_markup is not None:
+                            send_msg_kwargs["reply_markup"] = tg_markup
+                        await tg_app.bot.send_message(**send_msg_kwargs)
                     ok = True
                 except Exception:
                     ok = False
@@ -1738,6 +1784,25 @@ async def admin_telegram_broadcast(
                 failed += 1
                 per_bot_results.setdefault(bk, {"sent": 0, "failed": 0})["failed"] += 1
             await asyncio.sleep(0.05)  # ~20 msgs/sec Telegram rate limit
+
+    if channel in {"whatsapp", "both"} and wa_phones:
+        from app.services.whatsapp_service import waha_send_text
+
+        wa_sent = 0
+        wa_failed = 0
+        plain_wa = re.sub(r"<[^>]+>", "", text)
+        if safe_cta_url:
+            plain_wa = f"{plain_wa}\n\n{cta_text or 'Link'}: {safe_cta_url}"
+        for wp in wa_phones:
+            ok_wa = await waha_send_text(wp, plain_wa)
+            if ok_wa:
+                wa_sent += 1
+                sent += 1
+            else:
+                wa_failed += 1
+                failed += 1
+            await asyncio.sleep(0.15)  # gentle pacing for WhatsApp anti-ban
+        per_bot_results["whatsapp"] = {"sent": wa_sent, "failed": wa_failed}
 
     write_audit_log(
         db,
@@ -3260,5 +3325,55 @@ async def admin_test_support_reply(
         user_snapshot="User: Test Preview | Plan: Free | Used today: 10/25 | Credits: 0",
         record_hits=False,
     )
+
+
+# ==================== WHATSAPP (WAHA SELF-HOSTED) CONTROL ====================
+
+
+@router.get("/whatsapp/status")
+async def admin_whatsapp_status(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return live WAHA session state and count of linked WhatsApp users."""
+    from app.services.whatsapp_service import waha_get_session_status
+
+    status_info = await waha_get_session_status()
+    wa_users = db.scalar(select(func.count(User.id)).where(User.whatsapp_phone.is_not(None))) or 0
+    return {**status_info, "linked_users": int(wa_users)}
+
+
+@router.get("/whatsapp/qr")
+async def admin_whatsapp_qr(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+):
+    """Proxy live WAHA login QR PNG strictly to authenticated admins."""
+    from fastapi.responses import Response
+    from app.services.whatsapp_service import waha_get_qr_image
+
+    img_bytes, ctype = await waha_get_qr_image()
+    if not img_bytes:
+        raise HTTPException(
+            status_code=404,
+            detail="QR code unavailable. Session may already be connected (WORKING) or WAHA is offline.",
+        )
+    return Response(content=img_bytes, media_type=ctype or "image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/whatsapp/restart")
+async def admin_whatsapp_restart(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.whatsapp_service import waha_restart_session
+
+    admin, session = auth
+    verify_csrf(request, session)
+    res = await waha_restart_session()
+    write_audit_log(db, action="whatsapp.session_restarted", actor_id=admin.id, target_type="whatsapp", target_id="default", details=res)
+    db.commit()
+    return res
+
 
 

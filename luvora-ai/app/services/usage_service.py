@@ -237,6 +237,22 @@ def record_usage(
     return usage
 
 
+def _resolve_credit_actor(db: Session, actor_admin_id: str | None) -> tuple[str | None, str]:
+    """Return (valid_admin_user_id_or_None, reason_suffix) so Telegram approvals never trip SQLite FK constraints."""
+    if not actor_admin_id:
+        return None, ""
+    raw = str(actor_admin_id).strip()
+    if not raw:
+        return None, ""
+    if raw.startswith("tg:"):
+        return None, f" [approved by {raw}]"
+    from app.models.admin import AdminUser
+
+    if db.get(AdminUser, raw) is None:
+        return None, f" [approved by {raw}]"
+    return raw, ""
+
+
 def adjust_credits(
     db: Session,
     *,
@@ -258,14 +274,17 @@ def adjust_credits(
     if new_balance < 0:
         raise ValueError("Insufficient credit balance for this deduction.")
 
+    valid_actor_id, reason_suffix = _resolve_credit_actor(db, actor_admin_id)
+    full_reason = f"{reason.strip()}{reason_suffix}"[:255]
+
     user.credit_balance = new_balance
     tx = CreditTransaction(
         user_id=user_id,
         amount=amount,
         balance_after=new_balance,
         tx_type=tx_type,
-        reason=reason.strip()[:255],
-        actor_admin_id=actor_admin_id,
+        reason=full_reason,
+        actor_admin_id=valid_actor_id,
         reference_id=reference_id,
     )
     db.add(tx)
@@ -278,7 +297,7 @@ def adjust_credits(
         actor_id=actor_admin_id or "system",
         target_type="user",
         target_id=user_id,
-        details={"amount": amount, "balance_after": new_balance, "tx_type": tx_type, "reason": reason},
+        details={"amount": amount, "balance_after": new_balance, "tx_type": tx_type, "reason": full_reason},
     )
     return tx
 

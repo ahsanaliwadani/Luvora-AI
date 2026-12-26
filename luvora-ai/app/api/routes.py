@@ -130,3 +130,31 @@ async def telegram_webhook(
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
 ) -> dict[str, bool]:
     return await _handle_webhook_for_bot("default", request, x_telegram_bot_api_secret_token)
+
+
+@router.post("/webhooks/whatsapp")
+async def whatsapp_waha_webhook(
+    request: Request,
+    x_waha_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Receive self-hosted WAHA WhatsApp webhook events (NOWEB engine)."""
+    from app.services.whatsapp_service import handle_whatsapp_incoming
+
+    settings = get_settings()
+    if settings.waha_webhook_secret.strip():
+        if not x_waha_secret or not constant_time_equals(x_waha_secret, settings.waha_webhook_secret.strip()):
+            logger.warning("Rejected WhatsApp webhook request with invalid secret header.")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid WhatsApp webhook secret.")
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload.") from exc
+
+    return await handle_whatsapp_incoming(
+        db,
+        request.app.state,
+        payload if isinstance(payload, dict) else {},
+        send_reply=bool(settings.whatsapp_enabled),
+    )

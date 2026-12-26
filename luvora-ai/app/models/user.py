@@ -44,6 +44,7 @@ class User(Base):
     credit_balance: Mapped[int] = mapped_column(BigInteger, default=0)
     referral_count: Mapped[int] = mapped_column(Integer, default=0)
     referred_by_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    whatsapp_phone: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
     privacy_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

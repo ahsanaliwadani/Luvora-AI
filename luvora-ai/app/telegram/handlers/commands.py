@@ -635,6 +635,28 @@ async def cmd_support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.effective_message.reply_text(text, reply_markup=markup)
 
 
+async def cmd_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Generate a 15-minute one-time code to link WhatsApp with this Telegram account."""
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.services.whatsapp_service import generate_account_link_code
+
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=_bot_key(context))
+        code, exp = generate_account_link_code(db, user)
+        linked_phone = user.whatsapp_phone or ""
+
+    status_line = f"\nCurrently linked WhatsApp: `{linked_phone.split('@')[0]}`" if linked_phone else ""
+    await update.effective_message.reply_text(
+        f"🔗 *Link Your WhatsApp Account*{status_line}\n\n"
+        f"Send this exact message to our Luvora AI WhatsApp bot within 15 minutes:\n"
+        f"`link {code}`\n\n"
+        f"Both Telegram and WhatsApp will share one VIP subscription, quota, and credits! (Expires {exp.strftime('%H:%M UTC')})",
+        parse_mode="Markdown",
+        reply_markup=back_to_menu_keyboard(),
+    )
+
+
 async def _keep_typing_loop(bot, chat_id: int, stop_event: "asyncio.Event") -> None:
     """Refresh Telegram's 5-second typing indicator every 4s until generation finishes."""
     import asyncio as _asyncio
@@ -793,9 +815,16 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                     if character.tier == "premium" and not plan.allow_premium_characters:
                         early_reply = f"{character.name} requires a Premium plan. Use /characters to pick a free character."
                     else:
-                        within_quota, used_today, daily_limit, _ = check_daily_quota(db, user.id)
+                        within_quota, used_today, daily_limit, active_plan = check_daily_quota(db, user.id)
                         if not within_quota:
-                            early_reply = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit})."
+                            if active_plan.code == "free":
+                                early_reply = (
+                                    f"Hey! We hit today's free limit ({used_today}/{daily_limit} messages) — "
+                                    "I loved chatting with you 💕\nSend /plans to upgrade to VIP for way more daily messages & deeper memory, "
+                                    "or wait until midnight UTC when your free messages reset!"
+                                )
+                            else:
+                                early_reply = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit}). Your quota resets at UTC midnight."
                         else:
                             detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
                             default_dyn = (
