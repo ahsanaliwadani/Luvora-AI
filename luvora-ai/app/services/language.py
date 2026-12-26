@@ -6,16 +6,24 @@ import re
 
 _URDU_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
 
-# High-signal everyday Roman Urdu vocabulary
+# High-signal everyday Roman Urdu vocabulary (Pakistan / Urdu-in-Latin texting)
 _ROMAN_URDU_MARKERS = {
-    "aap", "ap", "tum", "main", "mein", "hum", "kya", "kia", "kyun", "kaisa", "kaisi", "kaise",
-    "hain", "hai", "hun", "hoon", "tha", "thi", "the", "nahi", "nahin", "nhi", "haan", "han",
-    "acha", "accha", "theek", "thik", "shukriya", "meharbani", "salam", "assalam", "walaikum",
-    "bahut", "bohat", "boht", "zyada", "thoda", "thora", "mera", "meri", "mere", "tera", "teri",
-    "aapka", "aapki", "apna", "apni", "kuch", "sab", "yeh", "ye", "woh", "wo", "abhi", "phir",
-    "kar", "karo", "karta", "karti", "karna", "raha", "rahi", "rahe", "batao", "bataen", "sunao",
-    "madad", "dost", "yaar", "bhai", "behen", "waqt", "din", "raat", "zindagi", "dil", "khush",
-    "pareshan", "samajh", "baat", "kaam", "ghar", "pani", "khana", "chalo", "zaroor", "bilkul",
+    "aap", "ap", "apko", "aapko", "apka", "aapka", "aapki", "apna", "apni", "apne",
+    "tum", "tumhe", "tumhain", "tumhara", "tumhari", "tumhare", "tumse", "tu", "tera", "teri", "tere",
+    "main", "mein", "mujhe", "mujhko", "mujhse", "mera", "meri", "mere", "hum", "hm", "hamara", "humara",
+    "kya", "kia", "kiya", "kyun", "q", "kaisa", "kaisi", "kaise", "kese", "kesy", "kaun", "kon", "kab", "kb",
+    "kahan", "kidhar", "haal", "hal", "scene", "hain", "hein", "hai", "hy", "hun", "hoon", "hu", "ho",
+    "tha", "thi", "the", "thy", "nahi", "nahin", "nhi", "nai", "na", "mat", "haan", "han", "hanji", "ji",
+    "acha", "accha", "theek", "thik", "shukriya", "meharbani", "salam", "assalam", "walaikum", "aoa",
+    "bahut", "bohat", "boht", "bht", "zyada", "zada", "thoda", "thora", "kuch", "sab", "koi",
+    "yeh", "ye", "woh", "wo", "abhi", "abi", "phir", "phr", "wese", "waise", "waqai", "sachi", "sach",
+    "kar", "karo", "kro", "karta", "karti", "karna", "krna", "kr", "ki", "raha", "rha", "rahi", "rhi", "rahe", "rhe",
+    "batao", "btao", "btana", "bata", "bataen", "sunao", "suno", "sun", "aao", "jao", "chalo", "choro", "chhor",
+    "dost", "yaar", "yar", "bhai", "behen", "jaan", "janu", "jaaneman", "shona", "pyar", "pyaar", "pyari", "pyara",
+    "waqt", "din", "raat", "subah", "sham", "zindagi", "dil", "khush", "pareshan", "udaas", "udas", "akela", "akele",
+    "samajh", "baat", "baatein", "kaam", "ghar", "pani", "khana", "chai", "neend", "thak", "thaka", "thaki",
+    "mazak", "mazaak", "maza", "pagal", "yaad", "soch", "dua", "allah", "inshallah", "mashaallah", "shukar",
+    "zaroor", "bilkul", "lekin", "magar", "toh", "bhi", "bi", "hogaya", "hogya", "gaya", "gayi", "gyi", "rehta", "rehti",
 }
 
 _WORD_RE = re.compile(r"[a-zA-Z]+")
@@ -39,7 +47,16 @@ def detect_language(text: str, preferred: str = "auto") -> str:
         return "en"
 
     hits = sum(1 for w in words if w in _ROMAN_URDU_MARKERS)
-    if hits >= 2 or (len(words) <= 4 and hits >= 1 and words[0] in {"salam", "assalam", "shukriya", "kya", "kaise", "acha", "theek"}):
+    if hits >= 2 or (
+        len(words) <= 4
+        and hits >= 1
+        and words[0]
+        in {
+            "salam", "assalam", "aoa", "shukriya", "kya", "kia", "kiya", "kaise", "kese",
+            "kaisi", "acha", "accha", "theek", "thik", "haan", "hanji", "suno", "batao",
+            "btao", "yaar", "yar", "jaan", "janu", "neend", "khana",
+        }
+    ):
         return "roman_ur"
     if len(words) >= 5 and (hits / len(words)) >= 0.22:
         return "roman_ur"
@@ -56,9 +73,23 @@ def language_display_name(code: str) -> str:
     }.get(code, "English")
 
 
-def language_instruction(code: str) -> str:
+def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: bool = True) -> str:
     if code == "ur":
         return "Reply naturally in Urdu (Nastaliq script, Arabic alphabet). Keep wording warm, expressive, and clear."
     if code == "roman_ur":
-        return "Reply in natural everyday Roman Urdu (Urdu in English letters, like texting a close friend, e.g., 'Hey! Kaise ho? Aaj ka din kaisa raha?')."
+        if gender == "female":
+            grammar = "Always use female Urdu grammar for yourself ('main kar rahi hoon', 'sun rahi hoon', 'soch rahi thi', 'aayi'). "
+            sample = "e.g., 'Heyy! Kahan ghayab the? Aaj din kaisa guzra tumhara?'"
+        elif gender == "male":
+            grammar = "Always use male Urdu grammar for yourself ('main kar raha hoon', 'sun raha hoon', 'soch raha tha', 'aaya'). "
+            sample = "e.g., 'Hey! Kya haal hain? Aaj kya scene hai, sab set?'"
+        else:
+            grammar = ""
+            sample = "e.g., 'Hey! Kaise ho? Aaj ka din kaisa raha?'"
+        boost = (
+            "Write ONLY in natural Pakistani Roman Urdu (Urdu words in English letters — never Devanagari, never robotic translations). "
+            if roman_urdu_boost
+            else "Reply in natural everyday Roman Urdu (Urdu in English letters). "
+        )
+        return f"{boost}{grammar}Text casually like a real partner ({sample})."
     return "Reply naturally in warm, conversational English."

@@ -97,22 +97,26 @@ def _register_from_update(db, update: Update, bot_key: str = "default"):
     )
 
 
-def _resolve_avatar_file(avatar_url: str | None):
-    """Safely resolve a local avatar image file inside static/avatars or upload_dir."""
+def _resolve_avatar_file(avatar_url: str | None, *, fallback_bot_key: str | None = None):
+    """Safely resolve a local raster avatar image (JPG/PNG/WebP) inside static/avatars or upload_dir."""
     from pathlib import Path
 
-    if not avatar_url:
-        return None
-    if avatar_url.startswith("/static/avatars/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
-        root = (Path(__file__).resolve().parents[2] / "static" / "avatars").resolve()
-        candidate = (root / Path(avatar_url).name).resolve()
-        if str(candidate).startswith(str(root) + "/") and candidate.is_file():
-            return candidate
-    if avatar_url.startswith("/uploads/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
-        root = Path(get_settings().upload_dir).resolve()
-        candidate = (root / Path(avatar_url).name).resolve()
-        if str(candidate).startswith(str(root) + "/") and candidate.is_file():
-            return candidate
+    root_static = (Path(__file__).resolve().parents[2] / "static" / "avatars").resolve()
+    if avatar_url:
+        if avatar_url.startswith("/static/avatars/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
+            candidate = (root_static / Path(avatar_url).name).resolve()
+            if str(candidate).startswith(str(root_static) + "/") and candidate.is_file():
+                return candidate
+        if avatar_url.startswith("/uploads/") and avatar_url.endswith((".jpg", ".jpeg", ".png", ".webp")):
+            root = Path(get_settings().upload_dir).resolve()
+            candidate = (root / Path(avatar_url).name).resolve()
+            if str(candidate).startswith(str(root) + "/") and candidate.is_file():
+                return candidate
+    if fallback_bot_key:
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            candidate = (root_static / f"{fallback_bot_key.lower()}{ext}").resolve()
+            if str(candidate).startswith(str(root_static) + "/") and candidate.is_file():
+                return candidate
     return None
 
 
@@ -120,38 +124,71 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
     bot_key = _bot_key(context)
+    settings = get_settings()
     with session_scope() as db:
         user, _ = _register_from_update(db, update, bot_key=bot_key)
         bot_cfg = get_bot_runtime_config(db, bot_key)
         active = get_active_character_for_user(db, user, bot_key=bot_key)
         char_name = active.name if active else BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
-        avatar_path = _resolve_avatar_file(active.avatar_url if active else None)
+        show_photo = bool(bot_cfg.get("show_start_photo", True))
+        avatar_path = (
+            _resolve_avatar_file(
+                active.avatar_url if active else None,
+                fallback_bot_key=bot_key if bot_key in DUAL_BOT_KEYS else None,
+            )
+            if show_photo
+            else None
+        )
         custom_welcome = str(bot_cfg.get("welcome_message") or "").strip()
         if custom_welcome:
             greeting = custom_welcome
         elif bot_key in DUAL_BOT_KEYS:
+            peer_key = "ryan" if bot_key == "alina" else "alina"
             peer_name = BOT_SPECS[bot_key]["peer_name"]
-            char_welcome = active.welcome_message if active and active.welcome_message else f"Hey! I'm {char_name}."
-            greeting = (
-                f"{char_welcome}\n\n"
-                f"I'm {char_name} on Luvora AI — your private, self-hosted AI companion (always transparently AI, never a real human). "
-                f"I keep our chats and memories completely private here, separate from {peer_name}.\n\n"
-                "Just say hi in English, Urdu, or Roman Urdu anytime — or tap /menu below."
-            )
+            peer_username = settings.bot_username_for(peer_key)
+            peer_handle = f"@{peer_username}" if peer_username else peer_name
+            first_name = (update.effective_user.first_name or "").strip()
+            hi_name = f" {first_name}" if first_name else ""
+            intro_peer_on = bool(bot_cfg.get("introduce_peer", True))
+            if bot_key == "alina":
+                intro_line = (
+                    f"Hey{hi_name}! 💕 Main Alina hoon — tumhari warm, cheerful & thodi si teasing companion on Luvora AI.\n\n"
+                    "Mujhse bilkul real life girl friend / girlfriend ki tarah baat karo — English, Urdu ya Roman Urdu mein. "
+                    "Tumhari har baat aur yaadein sirf mere aur tumhare darmiyan private rehti hain (always transparently AI, never a real human)."
+                )
+                peer_line = (
+                    f"\n\n✨ Waise, agar kabhi confident & funny guy vibe chahiye ho toh {peer_name} ({peer_handle}) se bhi mil sakte ho — "
+                    f"woh mera fellow companion hai Luvora AI par, magar uski aur meri chats bilkul alag hain!"
+                    if intro_peer_on
+                    else ""
+                )
+            else:
+                intro_line = (
+                    f"Hey{hi_name}! ✨ Main Ryan hoon — tumhara confident, funny & caring companion on Luvora AI.\n\n"
+                    "Bilkul real life ladkon wali easy vibe mein baat karo — English, Urdu ya Roman Urdu mein. "
+                    "Hamari baatein aur memories 100% private rehti hain (always transparently AI, never a real human)."
+                )
+                peer_line = (
+                    f"\n\n💕 Aur haan, agar ek sweet & expressive girl vibe se baat karni ho toh {peer_name} ({peer_handle}) bhi hai Luvora AI par — "
+                    f"uska bot aur uski chats mujhse bilkul separate hain!"
+                    if intro_peer_on
+                    else ""
+                )
+            greeting = f"{intro_line}{peer_line}\n\nBatao aaj din kaisa ja raha hai? Ya neeche /menu tap karo."
         else:
             greeting = (
                 f"Hey! Welcome to Luvora AI 😊\n\n"
-                f"You're currently paired with {char_name} — a warm, fictional AI companion running privately on our server (never a real human).\n\n"
-                f"Just say hello below, or tap a button to switch companions anytime."
+                f"You're paired with {char_name} — a warm, fictional AI companion running privately on our server (never a real human).\n\n"
+                f"Say hello in English, Urdu, or Roman Urdu anytime — or tap /menu below."
             )
     if avatar_path:
         try:
             with avatar_path.open("rb") as fh:
-                await update.effective_message.reply_photo(photo=fh, caption=greeting, reply_markup=main_reply_keyboard())
+                await update.effective_message.reply_photo(photo=fh, caption=greeting[:1020], reply_markup=main_reply_keyboard())
             await update.effective_message.reply_text("Quick menu:", reply_markup=main_menu_keyboard())
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to send /start photo for bot '%s': %s", bot_key, exc)
     await update.effective_message.reply_text(greeting, reply_markup=main_reply_keyboard())
     await update.effective_message.reply_text("Quick menu:", reply_markup=main_menu_keyboard())
 
@@ -702,6 +739,9 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                     )
                                     effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
                                     bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
+                                    reply_tone = str(bot_cfg.get("reply_tone") or "natural")
+                                    introduce_peer = bool(bot_cfg.get("introduce_peer", True))
+                                    roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
                                     assembled = build_character_prompt(
                                         character=character,
                                         user=user,
@@ -714,6 +754,9 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         bot_key=bot_key,
                                         bot_addon=bot_addon,
                                         response_mode_override=effective_mode,
+                                        reply_tone=reply_tone,
+                                        introduce_peer=introduce_peer,
+                                        roman_urdu_boost=roman_urdu_boost,
                                     )
                                     retry_assembled = build_character_prompt(
                                         character=character,
@@ -728,6 +771,9 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         bot_key=bot_key,
                                         bot_addon=bot_addon,
                                         response_mode_override=effective_mode,
+                                        reply_tone=reply_tone,
+                                        introduce_peer=introduce_peer,
+                                        roman_urdu_boost=roman_urdu_boost,
                                     )
                                     prev_assistant_texts = [
                                         m.content

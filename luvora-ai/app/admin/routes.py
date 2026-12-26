@@ -190,11 +190,15 @@ async def get_overview(
         spec = BOT_SPECS[bot_key]
         cfg = get_bot_runtime_config(db, bot_key)
         stats = get_bot_stats(db, bot_key)
+        char_slug = str(cfg.get("default_character_slug") or spec["default_character_slug"]).lower()
+        bot_char = db.scalar(select(Character).where(Character.slug == char_slug))
+        avatar_url = (bot_char.avatar_url if bot_char and bot_char.avatar_url and not bot_char.avatar_url.endswith(".svg") else f"/static/avatars/{bot_key}.jpg")
         bots_summary.append(
             {
                 "bot_key": bot_key,
                 "display_name": spec["display_name"],
                 "gender": spec["gender"],
+                "avatar_url": avatar_url,
                 "token_configured": bool(settings.bot_token_for(bot_key)),
                 "username": settings.bot_username_for(bot_key),
                 "enabled": bool(cfg.get("enabled", True)),
@@ -1155,20 +1159,34 @@ async def admin_test_chat(
     verify_csrf(request, session)
     body = await request.json()
     character_id = str(body.get("character_id", "")).strip()
+    bot_key = str(body.get("bot_key", "default")).strip().lower()
+    if bot_key not in ALL_BOT_KEYS:
+        bot_key = "default"
     message = safe_truncate(str(body.get("message", "")).strip(), 600)
     response_mode = str(body.get("response_mode", "normal")).strip()
     if response_mode not in {"short", "normal", "detailed"}:
         response_mode = "normal"
-    dynamic_mode = normalize_dynamic_mode(body.get("dynamic_mode"), fallback=getattr(char, "default_dynamic", "romantic"))
+    preferred_lang = str(body.get("preferred_language", "auto")).strip()
+    if preferred_lang not in {"auto", "en", "ur", "roman_ur"}:
+        preferred_lang = "auto"
     if not message:
         raise HTTPException(status_code=400, detail="Enter a test message.")
 
+    bot_cfg = get_bot_runtime_config(db, bot_key) if bot_key in DUAL_BOT_KEYS else {}
     char = get_character_by_id(db, character_id) if character_id else None
+    if not char and bot_key in DUAL_BOT_KEYS:
+        slug = str(bot_cfg.get("default_character_slug") or bot_key).lower()
+        char = db.scalar(select(Character).where(Character.slug == slug))
     if not char:
         chars = list_characters(db, enabled_only=True)
         char = chars[0] if chars else None
     if not char:
         raise HTTPException(status_code=404, detail="No characters available.")
+
+    dynamic_mode = normalize_dynamic_mode(
+        body.get("dynamic_mode"),
+        fallback=str(bot_cfg.get("default_dynamic") or getattr(char, "default_dynamic", "romantic")),
+    )
 
     if detect_prompt_exfiltration(message):
         return {"ok": True, "reply": "Blocked by prompt-exfiltration shield.", "blocked": "exfiltration", "latency_ms": 0, "model_used": "guardrail", "estimated_tokens": 0, "character": char.name}
@@ -1179,12 +1197,12 @@ async def admin_test_chat(
     dummy_user = User(
         display_name=admin.username,
         preferred_nickname=admin.username,
-        preferred_language="auto",
+        preferred_language=preferred_lang,
         response_mode=response_mode,
         default_relationship_mode=dynamic_mode,
         memory_enabled=False,
     )
-    detected_lang = detect_language(message, preferred="auto")
+    detected_lang = detect_language(message, preferred=preferred_lang)
     assembled = build_character_prompt(
         character=char,
         user=dummy_user,
@@ -1194,13 +1212,24 @@ async def admin_test_chat(
         user_message=message,
         detected_language=detected_lang,
         dynamic_mode_override=dynamic_mode,
+        bot_key=bot_key,
+        bot_addon=str(bot_cfg.get("system_prompt_addon") or ""),
+        response_mode_override=response_mode,
+        reply_tone=str(bot_cfg.get("reply_tone") or "natural"),
+        introduce_peer=bool(bot_cfg.get("introduce_peer", True)),
+        roman_urdu_boost=bool(bot_cfg.get("roman_urdu_boost", True)),
     )
     from app.services.conversation_service import _mode_max_tokens
 
-    result = await ai_engine.generate_chat(
-        assembled.messages,
-        max_tokens_override=_mode_max_tokens(response_mode, ai_engine.max_tokens),
-    )
+    bot_max_tok = bot_cfg.get("max_tokens")
+    max_tok = int(bot_max_tok) if bot_max_tok else _mode_max_tokens(response_mode, ai_engine.max_tokens)
+    gen_kwargs: dict[str, Any] = {"max_tokens_override": max_tok}
+    if bot_cfg.get("temperature") is not None:
+        gen_kwargs["temperature_override"] = float(bot_cfg["temperature"])
+    if str(bot_cfg.get("model_override") or "").strip():
+        gen_kwargs["model_override"] = str(bot_cfg["model_override"]).strip()
+
+    result = await ai_engine.generate_chat(assembled.messages, **gen_kwargs)
     return {
         "ok": result.ok,
         "reply": result.content if result.ok else (result.error_message or "Inference failed"),
@@ -1675,12 +1704,17 @@ async def admin_list_bots(
         spec = BOT_SPECS[key]
         cfg = get_bot_runtime_config(db, key)
         stats = get_bot_stats(db, key)
+        char_slug = str(cfg.get("default_character_slug") or spec["default_character_slug"]).lower()
+        bot_char = db.scalar(select(Character).where(Character.slug == char_slug))
+        avatar_url = (bot_char.avatar_url if bot_char and bot_char.avatar_url and not bot_char.avatar_url.endswith(".svg") else f"/static/avatars/{key}.jpg")
         bots.append(
             {
                 "bot_key": key,
                 "display_name": spec["display_name"],
                 "gender": spec["gender"],
                 "peer_name": spec["peer_name"],
+                "character_id": bot_char.id if bot_char else "",
+                "avatar_url": avatar_url,
                 "short_description": spec["short_description"],
                 "token_configured": bool(settings.bot_token_for(key)),
                 "configured_username": settings.bot_username_for(key),
@@ -1746,6 +1780,10 @@ async def admin_update_bot_config(
         details={
             "enabled": saved.get("enabled"),
             "allow_character_switching": saved.get("allow_character_switching"),
+            "show_start_photo": saved.get("show_start_photo"),
+            "introduce_peer": saved.get("introduce_peer"),
+            "roman_urdu_boost": saved.get("roman_urdu_boost"),
+            "reply_tone": saved.get("reply_tone"),
             "model_override": saved.get("model_override"),
             "response_mode": saved.get("response_mode"),
             "default_dynamic": saved.get("default_dynamic"),

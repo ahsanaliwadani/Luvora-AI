@@ -422,6 +422,9 @@ async def handle_user_message(
 
     effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
     bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
+    reply_tone = str(bot_cfg.get("reply_tone") or "natural")
+    introduce_peer = bool(bot_cfg.get("introduce_peer", True))
+    roman_urdu_boost = bool(bot_cfg.get("roman_urdu_boost", True))
 
     assembled = build_character_prompt(
         character=character,
@@ -435,6 +438,9 @@ async def handle_user_message(
         bot_key=norm_bot,
         bot_addon=bot_addon,
         response_mode_override=effective_mode,
+        reply_tone=reply_tone,
+        introduce_peer=introduce_peer,
+        roman_urdu_boost=roman_urdu_boost,
     )
 
     # Execute local AI inference — NEVER fabricate a reply on failure
@@ -469,6 +475,9 @@ async def handle_user_message(
             bot_key=norm_bot,
             bot_addon=bot_addon,
             response_mode_override=effective_mode,
+            reply_tone=reply_tone,
+            introduce_peer=introduce_peer,
+            roman_urdu_boost=roman_urdu_boost,
         )
         base_temp = float(bot_temp) if bot_temp is not None else engine.temperature
         retry_kwargs: dict = {

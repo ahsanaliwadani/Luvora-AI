@@ -87,10 +87,12 @@ _ASSISTANT_SENTENCE_RE = re.compile(
     r"|is there anything else i can (?:help|assist|do)(?: for)?(?: you)?(?: with)?(?: today)?[?!.]*"
     r"|let me know (?:if|how) (?:i can help|you need anything else)[^.?!\n]*[.?!]*"
     r"|i(?:'m| am) here to (?:help|assist)(?: you)?(?: with anything)?[^.?!\n]*[.?!]*"
-    r"|feel free to (?:ask|share)[^.?!\n]*[.?!]*"
+    r"|i(?:'m| am) always here if you need anything[^.?!\n]*[.?!]*"
+    r"|feel free to (?:ask|share|tell me)[^.?!\n]*[.?!]*"
     r"|ready to (?:share something about your day|start a new conversation)[^.?!\n]*[.?!]*"
     r"|how about we start a new conversation[?!.]*"
     r"|how about i say [\"']hello[\"'][^.?!\n]*[.?!]*"
+    r"|what would you like to talk about today[?!.]*"
     r"|happy to help[!.]*"
     r")",
     re.IGNORECASE,
@@ -184,21 +186,21 @@ def detect_intent_hint(text: str) -> str:
     if not low:
         return "general"
     if re.search(
-        r"\b(sad|stressed|anxious|tired|exhausted|worried|upset|tension|pareshan|udaas|lonely|akela|rough day|bad day|mood off|acha nahi|bura din|thak|bura laga|mushkil|neend nahi)\b",
+        r"\b(sad|stressed|anxious|tired|exhausted|worried|upset|tension|pareshan|udaas|udas|lonely|akela|rough day|bad day|mood off|mood kharab|acha nahi|bura din|thak|bura laga|mushkil|neend nahi|dil bhari|sar dard)\b",
         low,
     ):
         return "supportive"
-    if re.search(r"\b(joke|funny|laugh|mazaak|hasao|bore|bored|bor ho|entertain)\b", low):
+    if re.search(r"\b(joke|funny|laugh|mazaak|mazak|hasao|bore|bored|bor ho|entertain|kya scene|kya chal raha)\b", low):
         return "playful"
     if re.search(r"\b(code|python|bug|error|script|linux|server|api|sql|how to|explain|sikhao)\b", low):
         return "structured_help"
     if re.search(r"\b(story|idea|brainstorm|poem|creative|kahani|design|dream|imagine)\b", low):
         return "creative"
-    if re.search(r"\b(my love|love you|luv u|i love u|janu|jaan|baby|babe|sweetheart|dear|miss you|miss u|yaad aa|cutie|pyare|pyari|dost|yaar|good night|gn|sweet dreams|hug|kiss)\b", low):
+    if re.search(r"\b(my love|love you|luv u|i love u|janu|jaan|jaaneman|shona|babu|baby|babe|sweetheart|dear|miss you|miss u|yaad aa|bohat yaad|cutie|pyare|pyari|dost|yaar|good night|gn|sweet dreams|hug|kiss)\b", low):
         return "warm_friendly"
-    if re.search(r"^(hi+|hlo+|helo+|heloi+|hello+|hey+|heyy+|salam|assalam|aoa|yo|good morning|gm)\b", low):
+    if re.search(r"^(hi+|hlo+|helo+|heloi+|hello+|hey+|heyy+|salam|assalam|aoa|yo|good morning|gm|good evening|kya haal|kiya haal|kaise ho|kese ho|kaisi ho)\b", low):
         return "greeting"
-    if re.search(r"^(ok+|okay|hmm+|hm+|acha|accha|haan|han|yes|yep|nope|nah|k|lol|haha+)\W*$", low):
+    if re.search(r"^(ok+|okay|hmm+|hm+|acha|accha|haan|han|hanji|yes|yep|nope|nah|k|lol|haha+)\W*$", low):
         return "casual_short"
     if re.search(r"^[?\.!,\s]{1,12}$", low):
         return "unclear"

@@ -84,8 +84,26 @@
   const BROADCAST_TEMPLATES = {
     update: "Hey! Just dropped a fresh update — faster replies, warmer chats, and better memory. Text me anytime!",
     checkin: "Heyy, just checking in on you! How's your day going so far? Come chat for a bit.",
+    roman_salam: "Salam jaan! Nayi update aa gayi hai — ab aur tez aur bilkul real-life style mein baatein hongi. Kabhi bhi text kar lo, main yahin hoon!",
     maintenance: "Quick heads-up: we are doing a brief server tune-up over the next 5 minutes. Back with you right after!",
   };
+
+  function switchCardHtml({ name, id = "", title, desc = "", checked = false }) {
+    const idAttr = id ? `id="${escapeHtml(id)}"` : "";
+    const nameAttr = name ? `name="${escapeHtml(name)}"` : "";
+    return `
+      <label class="switch-card">
+        <span class="switch-copy">
+          <span class="switch-title">${escapeHtml(title)}</span>
+          ${desc ? `<span class="switch-desc">${escapeHtml(desc)}</span>` : ""}
+        </span>
+        <span class="switch-control">
+          <input class="switch-input" type="checkbox" ${idAttr} ${nameAttr} ${checked ? "checked" : ""} />
+          <span class="switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+    `;
+  }
 
   const els = {
     authScreen: document.getElementById("auth-screen"),
@@ -401,7 +419,7 @@
         </div>
         <div class="bot-overview-grid">
           ${(d.bots_summary || []).map((b) => {
-            const avatar = b.bot_key === "alina" ? "/static/avatars/alina.svg" : "/static/avatars/ryan.jpg";
+            const avatar = b.avatar_url || `/static/avatars/${b.bot_key === "ryan" ? "ryan.jpg" : "alina.jpg"}`;
             const statusText = !b.token_configured ? "Token Missing" : (b.enabled ? (b.running_in_app ? "Online" : "Active") : "Paused");
             const statusTone = !b.token_configured ? "status-warn" : (b.enabled ? "status-ok" : "status-err");
             const lat = b.stats.avg_latency_ms != null ? `${b.stats.avg_latency_ms} ms` : "—";
@@ -592,26 +610,30 @@
             </div>
 
             <div class="field">
-              <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="field-label-row">
                 <span>Quick Templates</span>
                 <span id="bc-char-count" class="mono small muted">0 / 1500</span>
-              </span>
+              </div>
               <div class="quick-chip-row">
                 <button type="button" class="btn ghost small-btn" data-bc-tpl="update">Feature Update</button>
                 <button type="button" class="btn ghost small-btn" data-bc-tpl="checkin">Evening Check-In</button>
+                <button type="button" class="btn ghost small-btn" data-bc-tpl="roman_salam">Roman Urdu Salam</button>
                 <button type="button" class="btn ghost small-btn" data-bc-tpl="maintenance">Maintenance Notice</button>
               </div>
             </div>
 
             <label class="field">
               <span>Announcement Text</span>
-              <textarea id="bc-message" name="message" minlength="3" maxlength="1500" rows="4" placeholder="Write a message for your Telegram users..." required></textarea>
+              <textarea id="bc-message" name="message" minlength="3" maxlength="1500" rows="4" placeholder="Write a message for your Telegram users (English, Urdu, or Roman Urdu)..."></textarea>
             </label>
 
-            <label class="check-inline">
-              <input type="checkbox" name="silent" id="bc-silent" />
-              <span>Send silently (deliver without notification sound)</span>
-            </label>
+            ${switchCardHtml({
+              name: "silent",
+              id: "bc-silent",
+              title: "Silent Delivery",
+              desc: "Send without triggering Telegram notification sounds",
+              checked: false,
+            })}
 
             <div class="quick-actions">
               <button type="button" class="btn secondary" id="broadcast-preview-btn">Preview Reach</button>
@@ -651,8 +673,10 @@
       <div class="split-2">
         ${bots.map((b) => {
           const cfg = b.config || {};
-          const avatar = b.bot_key === "alina" ? "/static/avatars/alina.svg" : "/static/avatars/ryan.jpg";
+          const avatar = b.avatar_url || `/static/avatars/${b.bot_key === "ryan" ? "ryan.jpg" : "alina.jpg"}`;
           const avgMs = b.stats.avg_latency_ms != null ? `${b.stats.avg_latency_ms} ms` : "—";
+          const welcomeLen = (cfg.welcome_message || "").length;
+          const addonLen = (cfg.system_prompt_addon || "").length;
           return `
             <div class="card" data-bot-card="${escapeHtml(b.bot_key)}">
               <div class="card-head">
@@ -663,7 +687,11 @@
                     <div class="card-sub mono">${b.configured_username ? `@${escapeHtml(b.configured_username)}` : "Check Telegram to verify"} · <span class="${b.token_configured ? "status-ok" : "status-err"}">${b.token_configured ? "Token Ready" : "Token Missing"}</span></div>
                   </div>
                 </div>
-                <button type="button" class="btn secondary small-btn" data-bot-check="${escapeHtml(b.bot_key)}">Check Telegram</button>
+                <div class="row-actions">
+                  <button type="button" class="btn secondary small-btn" data-bot-test="${escapeHtml(b.bot_key)}">Test Reply</button>
+                  ${b.character_id ? `<button type="button" class="btn ghost small-btn" data-bot-photo="${escapeHtml(b.bot_key)}">Photo</button>` : ""}
+                  <button type="button" class="btn ghost small-btn" data-bot-check="${escapeHtml(b.bot_key)}">Check Telegram</button>
+                </div>
               </div>
 
               <div class="bot-stat-row" style="margin-bottom:14px;">
@@ -676,31 +704,63 @@
               <div id="bot-probe-${escapeHtml(b.bot_key)}" style="margin-bottom:12px;"></div>
 
               <form class="form-stack" data-bot-form="${escapeHtml(b.bot_key)}">
-                <div class="form-grid-2">
-                  <label class="check-inline">
-                    <input type="checkbox" name="enabled" ${cfg.enabled ? "checked" : ""} />
-                    <span>Bot Active</span>
-                  </label>
-                  <label class="check-inline">
-                    <input type="checkbox" name="allow_character_switching" ${cfg.allow_character_switching ? "checked" : ""} />
-                    <span>Allow /characters</span>
-                  </label>
+                <div class="switch-grid">
+                  ${switchCardHtml({
+                    name: "enabled",
+                    title: "Bot Active",
+                    desc: `Respond to users on ${b.display_name}`,
+                    checked: Boolean(cfg.enabled),
+                  })}
+                  ${switchCardHtml({
+                    name: "show_start_photo",
+                    title: "/start Portrait Photo",
+                    desc: "Send portrait photo with greeting",
+                    checked: cfg.show_start_photo !== false,
+                  })}
+                  ${switchCardHtml({
+                    name: "introduce_peer",
+                    title: `Mutual Intro (${b.display_name} ↔ ${b.peer_name})`,
+                    desc: `Mention ${b.peer_name} warmly & privately`,
+                    checked: cfg.introduce_peer !== false,
+                  })}
+                  ${switchCardHtml({
+                    name: "roman_urdu_boost",
+                    title: "Roman Urdu Native Boost",
+                    desc: "Enforce natural Pakistani texting & gender",
+                    checked: cfg.roman_urdu_boost !== false,
+                  })}
+                  ${switchCardHtml({
+                    name: "allow_character_switching",
+                    title: "Allow /characters",
+                    desc: "Let users browse extra personas",
+                    checked: Boolean(cfg.allow_character_switching),
+                  })}
                 </div>
 
-                <div class="form-grid-2">
+                <div class="form-grid-3">
                   <label class="field">
                     <span>Default Vibe</span>
                     <select name="default_dynamic">
                       <option value="romantic" ${cfg.default_dynamic === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
                       <option value="playful" ${cfg.default_dynamic === "playful" ? "selected" : ""}>Playful</option>
-                      <option value="deep" ${cfg.default_dynamic === "deep" ? "selected" : ""}>Deep</option>
+                      <option value="deep" ${cfg.default_dynamic === "deep" ? "selected" : ""}>Deep &amp; Caring</option>
                       <option value="friendly" ${cfg.default_dynamic === "friendly" ? "selected" : ""}>Friendly</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Reply Tone</span>
+                    <select name="reply_tone">
+                      <option value="natural" ${(cfg.reply_tone || "natural") === "natural" ? "selected" : ""}>Natural Real-Life</option>
+                      <option value="flirty" ${cfg.reply_tone === "flirty" ? "selected" : ""}>Flirty &amp; Expressive</option>
+                      <option value="playful" ${cfg.reply_tone === "playful" ? "selected" : ""}>Teasing &amp; Playful</option>
+                      <option value="sweet" ${cfg.reply_tone === "sweet" ? "selected" : ""}>Sweet &amp; Affectionate</option>
+                      <option value="supportive" ${cfg.reply_tone === "supportive" ? "selected" : ""}>Warm &amp; Supportive</option>
                     </select>
                   </label>
                   <label class="field">
                     <span>Reply Length</span>
                     <select name="response_mode">
-                      <option value="short" ${cfg.response_mode === "short" ? "selected" : ""}>Short</option>
+                      <option value="short" ${cfg.response_mode === "short" ? "selected" : ""}>Short (Quick Text)</option>
                       <option value="normal" ${(cfg.response_mode || "normal") === "normal" ? "selected" : ""}>Normal</option>
                       <option value="detailed" ${cfg.response_mode === "detailed" ? "selected" : ""}>Detailed</option>
                     </select>
@@ -708,13 +768,19 @@
                 </div>
 
                 <label class="field">
-                  <span>Custom /start Greeting (optional)</span>
-                  <textarea name="welcome_message" maxlength="800" rows="2" placeholder="Leave blank for ${escapeHtml(b.display_name)}'s built-in greeting...">${escapeHtml(cfg.welcome_message || "")}</textarea>
+                  <div class="field-label-row">
+                    <span>Custom /start Greeting (optional)</span>
+                    <span class="mono small muted" data-char-count="welcome_${escapeHtml(b.bot_key)}">${welcomeLen} / 800</span>
+                  </div>
+                  <textarea name="welcome_message" data-count-target="welcome_${escapeHtml(b.bot_key)}" maxlength="800" rows="2" placeholder="Leave blank for ${escapeHtml(b.display_name)}'s built-in greeting + ${escapeHtml(b.peer_name)} intro...">${escapeHtml(cfg.welcome_message || "")}</textarea>
                 </label>
 
                 <label class="field">
-                  <span>Extra Personality Note (optional)</span>
-                  <textarea name="system_prompt_addon" maxlength="1000" rows="2" placeholder="Extra style rules just for ${escapeHtml(b.display_name)}...">${escapeHtml(cfg.system_prompt_addon || "")}</textarea>
+                  <div class="field-label-row">
+                    <span>Extra Personality Note (optional)</span>
+                    <span class="mono small muted" data-char-count="addon_${escapeHtml(b.bot_key)}">${addonLen} / 1000</span>
+                  </div>
+                  <textarea name="system_prompt_addon" data-count-target="addon_${escapeHtml(b.bot_key)}" maxlength="1000" rows="2" placeholder="Extra style rules for ${escapeHtml(b.display_name)} (e.g. Roman Urdu idioms, inside jokes)...">${escapeHtml(cfg.system_prompt_addon || "")}</textarea>
                 </label>
 
                 <details class="details-box">
@@ -730,11 +796,17 @@
                     </label>
                     <label class="field">
                       <span>Creativity</span>
-                      <input type="number" step="0.05" min="0" max="2" name="temperature" placeholder="Auto" value="${cfg.temperature != null ? escapeHtml(cfg.temperature) : ""}" />
+                      <div class="input-affix">
+                        <input type="number" step="0.05" min="0" max="2" name="temperature" placeholder="Auto" value="${cfg.temperature != null ? escapeHtml(cfg.temperature) : ""}" />
+                        <span class="input-affix-tag">temp</span>
+                      </div>
                     </label>
                     <label class="field">
                       <span>Max Tokens</span>
-                      <input type="number" min="32" max="512" name="max_tokens" placeholder="Auto" value="${cfg.max_tokens != null ? escapeHtml(cfg.max_tokens) : ""}" />
+                      <div class="input-affix">
+                        <input type="number" min="32" max="512" name="max_tokens" placeholder="Auto" value="${cfg.max_tokens != null ? escapeHtml(cfg.max_tokens) : ""}" />
+                        <span class="input-affix-tag">tok</span>
+                      </div>
                     </label>
                   </div>
                 </details>
@@ -854,6 +926,44 @@
       );
     });
 
+    // Live character counters on bot textareas
+    els.tabContent.querySelectorAll("[data-count-target]").forEach((ta) => {
+      ta.addEventListener("input", () => {
+        const lbl = els.tabContent.querySelector(`[data-char-count="${ta.dataset.countTarget}"]`);
+        const max = ta.getAttribute("maxlength") || "800";
+        if (lbl) lbl.textContent = `${ta.value.length} / ${max}`;
+      });
+    });
+
+    // Quick Photo Studio button on each bot card
+    els.tabContent.querySelectorAll("[data-bot-photo]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = bots.find((item) => item.bot_key === btn.dataset.botPhoto);
+        if (!b || !b.character_id) {
+          toast("Sync personas first to customize this bot's photo.", "err");
+          return;
+        }
+        openAvatarStudio({
+          id: b.character_id,
+          name: b.display_name,
+          avatar_url: b.avatar_url || `/static/avatars/${b.bot_key}.jpg`,
+        });
+      });
+    });
+
+    // Quick Test Reply modal per bot
+    els.tabContent.querySelectorAll("[data-bot-test]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = bots.find((item) => item.bot_key === btn.dataset.botTest);
+        if (b) openBotTestModal(b);
+      });
+    });
+
+    // Broadcast form requires message cleanly
+    const bcSubmitBtn = document.getElementById("broadcast-send-btn");
+    if (bcMsg) bcMsg.required = true;
+    void bcSubmitBtn;
+
     els.tabContent.querySelectorAll("[data-bot-check]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const botKey = btn.dataset.botCheck;
@@ -892,9 +1002,13 @@
             method: "PATCH",
             body: JSON.stringify({
               enabled: form.querySelector('[name="enabled"]').checked,
+              show_start_photo: form.querySelector('[name="show_start_photo"]').checked,
+              introduce_peer: form.querySelector('[name="introduce_peer"]').checked,
+              roman_urdu_boost: form.querySelector('[name="roman_urdu_boost"]').checked,
               allow_character_switching: form.querySelector('[name="allow_character_switching"]').checked,
               model_override: String(fd.get("model_override") || "").trim(),
               default_dynamic: fd.get("default_dynamic"),
+              reply_tone: fd.get("reply_tone"),
               response_mode: fd.get("response_mode"),
               temperature: tempRaw === "" ? null : Number(tempRaw),
               max_tokens: tokRaw === "" ? null : Number(tokRaw),
@@ -909,6 +1023,105 @@
         }
       });
     });
+  }
+
+  function openBotTestModal(bot) {
+    const cfg = bot.config || {};
+    openModal(
+      `Quick Test — ${bot.display_name} Bot`,
+      `
+        <form id="bt-form" class="form-stack">
+          <div class="form-grid-3">
+            <label class="field">
+              <span>Language</span>
+              <select name="preferred_language" id="bt-lang">
+                <option value="roman_ur" selected>Roman Urdu</option>
+                <option value="auto">Auto-detect</option>
+                <option value="en">English</option>
+                <option value="ur">Urdu</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Vibe</span>
+              <select name="dynamic_mode">
+                <option value="romantic" ${(cfg.default_dynamic || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                <option value="playful" ${cfg.default_dynamic === "playful" ? "selected" : ""}>Playful</option>
+                <option value="deep" ${cfg.default_dynamic === "deep" ? "selected" : ""}>Deep</option>
+                <option value="friendly" ${cfg.default_dynamic === "friendly" ? "selected" : ""}>Friendly</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Length</span>
+              <select name="response_mode">
+                <option value="short" ${cfg.response_mode === "short" ? "selected" : ""}>Short</option>
+                <option value="normal" ${(cfg.response_mode || "normal") === "normal" ? "selected" : ""}>Normal</option>
+                <option value="detailed" ${cfg.response_mode === "detailed" ? "selected" : ""}>Detailed</option>
+              </select>
+            </label>
+          </div>
+          <div class="quick-chip-row">
+            <button type="button" class="btn ghost small-btn" data-bt-chip="Assalam o alaikum, kya haal hain?" data-bt-lang="roman_ur">Roman Urdu Salam</button>
+            <button type="button" class="btn ghost small-btn" data-bt-chip="Aaj mood off hai, thak gayi hoon" data-bt-lang="roman_ur">Mood Off</button>
+            <button type="button" class="btn ghost small-btn" data-bt-chip="Do you know ${escapeHtml(bot.peer_name)}?" data-bt-lang="auto">Ask about ${escapeHtml(bot.peer_name)}</button>
+            <button type="button" class="btn ghost small-btn" data-bt-chip="Heyy miss you!" data-bt-lang="en">Flirty EN</button>
+          </div>
+          <div class="inline-select-row">
+            <input id="bt-msg" name="message" value="Assalam o alaikum, kya haal hain?" placeholder="Write a test message..." required />
+            <button type="submit" class="btn primary" id="bt-submit">Send Test</button>
+          </div>
+        </form>
+        <div id="bt-out" style="margin-top:12px;"><div class="muted small">Runs against ${escapeHtml(bot.display_name)}'s active bot settings and local model.</div></div>
+      `,
+      (body) => {
+        const msgEl = body.querySelector("#bt-msg");
+        const langEl = body.querySelector("#bt-lang");
+        const outEl = body.querySelector("#bt-out");
+        const btn = body.querySelector("#bt-submit");
+
+        body.querySelectorAll("[data-bt-chip]").forEach((chip) => {
+          chip.addEventListener("click", () => {
+            msgEl.value = chip.dataset.btChip;
+            if (chip.dataset.btLang) langEl.value = chip.dataset.btLang;
+            msgEl.focus();
+          });
+        });
+
+        body.querySelector("#bt-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          btn.disabled = true;
+          btn.textContent = "Replying...";
+          outEl.innerHTML = `<div class="muted small">Generating ${escapeHtml(bot.display_name)}'s reply...</div>`;
+          try {
+            const res = await api("/api/admin/ai/test-chat", {
+              method: "POST",
+              body: JSON.stringify({
+                bot_key: bot.bot_key,
+                character_id: bot.character_id || "",
+                preferred_language: fd.get("preferred_language"),
+                dynamic_mode: fd.get("dynamic_mode"),
+                response_mode: fd.get("response_mode"),
+                message: fd.get("message"),
+              }),
+            });
+            outEl.innerHTML = `
+              <div class="msg-item">
+                <div class="msg-head">
+                  <strong>${escapeHtml(res.character || bot.display_name)} · ${escapeHtml(res.detected_language || "")} · ${escapeHtml(res.dynamic_mode || "")}</strong>
+                  <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")}</span>
+                </div>
+                <div class="msg-body">${escapeHtml(res.reply)}</div>
+              </div>
+            `;
+          } catch (err) {
+            outEl.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "Send Test";
+          }
+        });
+      }
+    );
   }
 
   // ==================== USERS ====================
@@ -1487,7 +1700,12 @@
             </span>
             <div id="ex-pair-list" class="example-pair-list">${renderExampleRows(examples)}</div>
           </div>
-          <label class="field-check"><input type="checkbox" name="is_enabled" ${c.is_enabled ? "checked" : ""} /><span>Enabled for Telegram users</span></label>
+          ${switchCardHtml({
+            name: "is_enabled",
+            title: "Enabled for Telegram Users",
+            desc: "Show this persona inside /characters and chat routing",
+            checked: Boolean(c.is_enabled),
+          })}
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="char-cancel">Cancel</button>
             <button type="submit" class="btn primary">${isEdit ? "Save Changes" : "Create Character"}</button>
@@ -1740,7 +1958,8 @@
             c.avatar_url = res.avatar_url;
             toast("Generated new SVG avatar.", "ok");
             openAvatarStudio(c);
-            renderCharacters();
+            if (state.activeTab === "characters") renderCharacters();
+            else if (state.activeTab === "bots") renderBots();
           } catch (err) {
             toast(err.message, "err");
           }
@@ -1753,7 +1972,8 @@
             c.avatar_url = res.avatar_url;
             toast("Avatar image uploaded.", "ok");
             openAvatarStudio(c);
-            renderCharacters();
+            if (state.activeTab === "characters") renderCharacters();
+            else if (state.activeTab === "bots") renderBots();
           } catch (err) {
             toast(err.message, "err");
           }
@@ -2052,9 +2272,9 @@
               </label>
             </div>
             <div class="form-grid-3">
-              <label class="field"><span>Creativity (Temp)</span><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /></label>
-              <label class="field"><span>Max Tokens</span><input type="number" min="64" max="512" name="max_tokens" value="${d.max_tokens}" /></label>
-              <label class="field"><span>Context Window</span><input type="number" min="512" max="4096" name="num_ctx" value="${d.num_ctx}" /></label>
+              <label class="field"><span>Creativity (Temp)</span><div class="input-affix"><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /><span class="input-affix-tag">temp</span></div></label>
+              <label class="field"><span>Max Tokens</span><div class="input-affix"><input type="number" min="64" max="512" name="max_tokens" value="${d.max_tokens}" /><span class="input-affix-tag">tok</span></div></label>
+              <label class="field"><span>Context Window</span><div class="input-affix"><input type="number" min="512" max="4096" name="num_ctx" value="${d.num_ctx}" /><span class="input-affix-tag">ctx</span></div></label>
             </div>
             <div><button type="submit" class="btn primary small-btn">Apply Custom Override</button></div>
           </form>
@@ -2066,17 +2286,27 @@
           <div class="card-head">
             <div>
               <h3>Live Quick Chat Test</h3>
-              <div class="card-sub">Verify Alina, Ryan, or any companion replies naturally on your server.</div>
+              <div class="card-sub">Verify Alina, Ryan, or any companion replies naturally in English, Urdu, or Roman Urdu.</div>
             </div>
           </div>
           <form id="test-chat-form" class="form-stack">
-            <div class="form-grid-3">
+            <div class="form-grid-2">
               <label class="field"><span>Companion</span>
                 <select id="tc-char-select" name="character_id"></select>
               </label>
+              <label class="field"><span>Language</span>
+                <select id="tc-lang-select" name="preferred_language">
+                  <option value="auto" selected>Auto-detect</option>
+                  <option value="roman_ur">Roman Urdu</option>
+                  <option value="en">English</option>
+                  <option value="ur">Urdu</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-grid-2">
               <label class="field"><span>Vibe</span>
                 <select name="dynamic_mode">
-                  <option value="romantic" selected>Romantic</option>
+                  <option value="romantic" selected>Romantic (GF/BF)</option>
                   <option value="playful">Playful</option>
                   <option value="deep">Deep</option>
                   <option value="friendly">Friendly</option>
@@ -2090,8 +2320,14 @@
                 </select>
               </label>
             </div>
+            <div class="quick-chip-row">
+              <button type="button" class="btn ghost small-btn" data-tc-chip="Kya haal hain jaan?" data-tc-lang="roman_ur">Kya haal hain?</button>
+              <button type="button" class="btn ghost small-btn" data-tc-chip="Aaj mera din acha nahi tha" data-tc-lang="roman_ur">Aaj din acha nahi tha</button>
+              <button type="button" class="btn ghost small-btn" data-tc-chip="Do you know Ryan?" data-tc-lang="auto">Ask about Ryan</button>
+              <button type="button" class="btn ghost small-btn" data-tc-chip="Heyy!" data-tc-lang="en">Hello</button>
+            </div>
             <div class="inline-select-row">
-              <input name="message" placeholder="Say hello or test Roman Urdu..." value="Hello" required />
+              <input id="tc-msg-input" name="message" placeholder="Say hello or test Roman Urdu..." value="Kya haal hain?" required />
               <button type="submit" class="btn primary" id="tc-submit-btn">Test Reply</button>
             </div>
           </form>
@@ -2228,6 +2464,18 @@
       sel.innerHTML = (cd.items || []).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
     }).catch(() => {});
 
+    els.tabContent.querySelectorAll("[data-tc-chip]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const msgInput = document.getElementById("tc-msg-input");
+        const langSel = document.getElementById("tc-lang-select");
+        if (msgInput) {
+          msgInput.value = chip.dataset.tcChip;
+          msgInput.focus();
+        }
+        if (langSel && chip.dataset.tcLang) langSel.value = chip.dataset.tcLang;
+      });
+    });
+
     document.getElementById("test-chat-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -2241,6 +2489,7 @@
           method: "POST",
           body: JSON.stringify({
             character_id: fd.get("character_id"),
+            preferred_language: fd.get("preferred_language"),
             dynamic_mode: fd.get("dynamic_mode"),
             response_mode: fd.get("response_mode"),
             message: fd.get("message"),
@@ -2249,7 +2498,7 @@
         out.innerHTML = `
           <div class="msg-item">
             <div class="msg-head">
-              <strong>${escapeHtml(res.character || "Reply")} · ${escapeHtml(res.dynamic_mode || "romantic")}</strong>
+              <strong>${escapeHtml(res.character || "Reply")} · ${escapeHtml(res.detected_language || "")} · ${escapeHtml(res.dynamic_mode || "romantic")}</strong>
               <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")}</span>
             </div>
             <div class="msg-body">${escapeHtml(res.reply)}</div>

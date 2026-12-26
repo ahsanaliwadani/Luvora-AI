@@ -275,3 +275,114 @@ def test_dual_bot_broadcast_targeting_and_delivery(client, db):
     finally:
         app.state.telegram_apps = prev_apps
 
+
+def test_alina_start_photo_resolution_and_svg_fallback(db):
+    from app.telegram.handlers.commands import _resolve_avatar_file
+
+    seed_default_characters(db)
+    db.commit()
+
+    alina = get_character_by_slug(db, "alina")
+    ryan = get_character_by_slug(db, "ryan")
+    assert alina is not None and alina.avatar_url.endswith(".jpg")
+    assert ryan is not None and ryan.avatar_url.endswith(".jpg")
+
+    # Even if an older database still had alina.svg, fallback_bot_key resolves alina.jpg cleanly
+    resolved_alina = _resolve_avatar_file("/static/avatars/alina.svg", fallback_bot_key="alina")
+    resolved_ryan = _resolve_avatar_file(ryan.avatar_url, fallback_bot_key="ryan")
+    assert resolved_alina is not None and resolved_alina.name == "alina.jpg" and resolved_alina.is_file()
+    assert resolved_ryan is not None and resolved_ryan.name == "ryan.jpg" and resolved_ryan.is_file()
+
+
+def test_roman_urdu_training_gender_agreement_and_mutual_intro_switch(db):
+    from app.services.language import detect_language
+
+    assert detect_language("Kese ho jaan kya scene hai aaj") == "roman_ur"
+    assert detect_language("Aaj mood off hai btao kya kru") == "roman_ur"
+    assert detect_language("Hello how are you doing today?") == "en"
+
+    user, _ = get_or_register_telegram_user(db, telegram_user_id=71099, first_name="Ahsan", bot_key="alina")
+    alina = get_character_by_slug(db, "alina")
+    ryan = get_character_by_slug(db, "ryan")
+    assert alina is not None and ryan is not None
+
+    p_alina = build_character_prompt(
+        character=alina,
+        user=user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message="Kya haal hain jaan?",
+        detected_language="roman_ur",
+        bot_key="alina",
+        reply_tone="flirty",
+        introduce_peer=True,
+        roman_urdu_boost=True,
+    )
+    assert "kar rahi hoon" in p_alina.system_prompt
+    assert "Ryan is another fictional AI character" in p_alina.system_prompt
+    assert "Playfully flirty" in p_alina.system_prompt
+
+    p_ryan_no_intro = build_character_prompt(
+        character=ryan,
+        user=user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message="Kya scene hai bhai?",
+        detected_language="roman_ur",
+        bot_key="ryan",
+        reply_tone="playful",
+        introduce_peer=False,
+        roman_urdu_boost=True,
+    )
+    assert "kar raha hoon" in p_ryan_no_intro.system_prompt
+    assert "Alina is another fictional AI character" not in p_ryan_no_intro.system_prompt
+
+
+def test_admin_new_bot_controls_and_test_chat_bot_key(client, db, monkeypatch):
+    client.post(
+        "/api/admin/auth/bootstrap",
+        json={"username": "ctrladmin", "email": "ctrl@luvora.test", "password": "StrongPassword!123"},
+    )
+    csrf = client.get("/api/admin/auth/me").json()["csrf_token"]
+
+    patch = client.patch(
+        "/api/admin/bots/alina/config",
+        json={
+            "show_start_photo": False,
+            "introduce_peer": False,
+            "roman_urdu_boost": True,
+            "reply_tone": "sweet",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert patch.status_code == 200
+    cfg = patch.json()["config"]
+    assert cfg["show_start_photo"] is False
+    assert cfg["introduce_peer"] is False
+    assert cfg["roman_urdu_boost"] is True
+    assert cfg["reply_tone"] == "sweet"
+
+    class MockTestEngine(OllamaAIEngine):
+        async def generate_chat(self, messages, *, max_tokens_override=None, temperature_override=None, repeat_penalty_override=None, model_override=None):
+            return InferenceResult(ok=True, content="Main bilkul theek hoon jaan, tum sunao?", model_used="mock-roman", latency_ms=12)
+
+    monkeypatch.setattr("app.admin.routes.ai_engine", MockTestEngine())
+    res = client.post(
+        "/api/admin/ai/test-chat",
+        json={
+            "bot_key": "alina",
+            "preferred_language": "roman_ur",
+            "message": "Kya haal hain?",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is True
+    assert data["character"] == "Alina"
+    assert data["detected_language"] == "roman_ur"
+    assert "theek hoon" in data["reply"]
+
+

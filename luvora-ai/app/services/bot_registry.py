@@ -24,13 +24,14 @@ BOT_SPECS: dict[str, dict[str, str]] = {
         "default_character_slug": "alina",
         "gender": "female",
         "peer_name": "Ryan",
-        "short_description": "Alina — Luvora AI's warm, cheerful female AI companion. Chats naturally in English, Urdu & Roman Urdu.",
+        "short_description": "Alina — Your warm, cheerful, expressive girl companion on Luvora AI (English, Urdu & Roman Urdu).",
         "description": (
             "Hey, I'm Alina on Luvora AI 💕\n\n"
-            "Your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
-            "I remember our own moments privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
-            "Tap Start to say hi — use /vibe to set our mood, /story for our backstory, and /menu anytime!\n"
-            "(My memories stay completely private and separate from Ryan's bot.)"
+            "Your warm, expressive, cheerful girl companion (always transparently AI, never human). "
+            "Text me naturally like your close girl friend or girlfriend in English, Urdu, or Roman Urdu — "
+            "I remember our own moments privately.\n\n"
+            "Looking for a confident, funny guy vibe too? Meet Ryan (@Ryan_love_Bot) — "
+            "he's the guy companion on Luvora AI, with completely separate chats and memory!"
         ),
     },
     "ryan": {
@@ -39,13 +40,13 @@ BOT_SPECS: dict[str, dict[str, str]] = {
         "default_character_slug": "ryan",
         "gender": "male",
         "peer_name": "Alina",
-        "short_description": "Ryan — Luvora AI's confident, funny & thoughtful male AI companion (English, Urdu & Roman Urdu).",
+        "short_description": "Ryan — Your confident, funny, caring guy companion on Luvora AI (English, Urdu & Roman Urdu).",
         "description": (
             "Hey, I'm Ryan on Luvora AI ✨\n\n"
-            "Your friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
-            "I remember our own conversations privately and chat naturally in English, Urdu, and Roman Urdu.\n\n"
-            "Tap Start to talk — use /vibe to switch our mood, /story for a custom backstory, and /menu anytime!\n"
-            "(My memories stay completely private and separate from Alina's bot.)"
+            "Your confident, humorous, caring guy companion (always transparently AI, never human). "
+            "Talk to me naturally in English, Urdu, or Roman Urdu — zero robotic vibes, and your chats stay private with me.\n\n"
+            "Want a sweet, cheerful girl companion too? Say hi to Alina (@Alina_GF_bot) — "
+            "she runs her own completely separate bot and private memory!"
         ),
     },
     "default": {
@@ -84,6 +85,10 @@ def default_bot_runtime_config(bot_key: str) -> dict[str, Any]:
         "enabled": True,
         "default_character_slug": spec["default_character_slug"],
         "allow_character_switching": True,
+        "show_start_photo": True,
+        "introduce_peer": True,
+        "roman_urdu_boost": True,
+        "reply_tone": "natural",
         "model_override": "",
         "temperature": None,
         "max_tokens": None,
@@ -108,6 +113,11 @@ def get_bot_runtime_config(db: Session, bot_key: str) -> dict[str, Any]:
     cfg["bot_key"] = key
     cfg["enabled"] = bool(cfg.get("enabled", True))
     cfg["allow_character_switching"] = bool(cfg.get("allow_character_switching", True))
+    cfg["show_start_photo"] = bool(cfg.get("show_start_photo", True))
+    cfg["introduce_peer"] = bool(cfg.get("introduce_peer", True))
+    cfg["roman_urdu_boost"] = bool(cfg.get("roman_urdu_boost", True))
+    if cfg.get("reply_tone") not in {"natural", "flirty", "playful", "sweet", "supportive"}:
+        cfg["reply_tone"] = "natural"
     cfg["default_dynamic"] = normalize_dynamic_mode(cfg.get("default_dynamic"), fallback="romantic")
     if cfg.get("response_mode") not in {"short", "normal", "detailed"}:
         cfg["response_mode"] = "normal"
@@ -124,6 +134,17 @@ def save_bot_runtime_config(db: Session, bot_key: str, updates: dict[str, Any]) 
         current["enabled"] = bool(updates["enabled"])
     if "allow_character_switching" in updates:
         current["allow_character_switching"] = bool(updates["allow_character_switching"])
+    if "show_start_photo" in updates:
+        current["show_start_photo"] = bool(updates["show_start_photo"])
+    if "introduce_peer" in updates:
+        current["introduce_peer"] = bool(updates["introduce_peer"])
+    if "roman_urdu_boost" in updates:
+        current["roman_urdu_boost"] = bool(updates["roman_urdu_boost"])
+    if "reply_tone" in updates:
+        tone = str(updates["reply_tone"] or "natural").strip().lower()
+        if tone not in {"natural", "flirty", "playful", "sweet", "supportive"}:
+            raise ValueError("reply_tone must be natural, flirty, playful, sweet, or supportive.")
+        current["reply_tone"] = tone
     if "default_character_slug" in updates and str(updates["default_character_slug"]).strip():
         current["default_character_slug"] = str(updates["default_character_slug"]).strip().lower()[:48]
     if "model_override" in updates:

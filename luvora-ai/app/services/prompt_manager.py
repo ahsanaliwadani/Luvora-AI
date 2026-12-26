@@ -14,7 +14,7 @@ from app.services.language import language_instruction
 from app.services.relationship_service import dynamic_mode_guidance, normalize_dynamic_mode
 
 _ROMAN_URDU_HINT_RE = re.compile(
-    r"\b(aaj|mera|meri|din|acha|nahi|nhi|yaar|kya|kaise|kaisa|sunao|hoon|hai|tha|bura|pareshan|mushkil|mood|neend|khana)\b",
+    r"\b(aaj|mera|meri|din|acha|nahi|nhi|yaar|yar|kya|kia|kaise|kese|kaisi|sunao|suno|batao|btao|hoon|hun|hai|hain|tha|thi|bura|pareshan|mushkil|mood|neend|khana|chai|jaan|scene|kar rahi|kar rahe)\b",
     re.IGNORECASE,
 )
 
@@ -59,6 +59,23 @@ def _intent_guidance(intent: str) -> str:
     return mapping.get(intent, "Stay warm, emotionally present, expressive, and unmistakably yourself.")
 
 
+def _tone_guidance(reply_tone: str, gender: str) -> str:
+    tone = (reply_tone or "natural").strip().lower()
+    if tone == "flirty":
+        return "Tone boost: Extra flirty, charming, warm teasing, and romantic spark."
+    if tone == "playful":
+        return "Tone boost: Extra playful, witty, cheerful banter, and cute teasing."
+    if tone == "sweet":
+        return "Tone boost: Extra gentle, sweet, affectionate, and cozy."
+    if tone == "supportive":
+        return "Tone boost: Extra calm, attentive, emotionally caring, and reassuring."
+    if gender == "female":
+        return "Real-life vibe: Sound like a genuine, expressive modern girl texting someone she likes — cute reactions, natural warmth, light teasing, zero robotic customer-service lines."
+    if gender == "male":
+        return "Real-life vibe: Sound like a genuine, confident, caring guy texting someone special — relaxed banter, reassuring warmth, subtle humor, zero robotic customer-service lines."
+    return "Real-life vibe: Text like a genuine close partner — warm, spontaneous, and zero robotic phrasing."
+
+
 def _select_matching_example(
     character: Character,
     detected_language: str,
@@ -75,7 +92,7 @@ def _select_matching_example(
             u = str(entry.get("user", "")).strip()
             a = str(entry.get("assistant", "")).strip()
             if u and a:
-                parsed.append((u[:140], a[:240]))
+                parsed.append((u[:140], a[:260]))
         if not parsed:
             return None
 
@@ -83,15 +100,25 @@ def _select_matching_example(
         candidates = [(u, a) for u, a in parsed if u.strip().lower() != low_msg]
         pool = candidates or parsed
 
-        if "ryan" in low_msg or "alina" in low_msg:
+        if "ryan" in low_msg or "alina" in low_msg or "intro" in low_msg:
             for u, a in pool:
-                if "ryan" in u.lower() or "alina" in u.lower():
+                if "ryan" in u.lower() or "alina" in u.lower() or "intro" in u.lower():
                     return (u, a)
 
         if detected_language == "roman_ur":
+            # Prefer a Roman Urdu example matching emotional/greeting intent first
+            if intent == "supportive":
+                for u, a in pool:
+                    if _ROMAN_URDU_HINT_RE.search(u) and any(k in u.lower() for k in ("acha nahi", "bura", "mood", "neend", "thak")):
+                        return (u, a)
+            if intent == "greeting":
+                for u, a in pool:
+                    if _ROMAN_URDU_HINT_RE.search(u) and any(k in u.lower() for k in ("kaise", "kese", "kya haal", "salam", "kaisi")):
+                        return (u, a)
             for u, a in pool:
-                if _ROMAN_URDU_HINT_RE.search(u):
+                if _ROMAN_URDU_HINT_RE.search(u) or _ROMAN_URDU_HINT_RE.search(a):
                     return (u, a)
+
         if detected_language == "ur":
             for u, a in pool:
                 if any("\u0600" <= ch <= "\u06ff" for ch in u):
@@ -102,15 +129,15 @@ def _select_matching_example(
                     return (u, a)
         if intent == "warm_friendly":
             for u, a in pool:
-                if any(k in u.lower() for k in ("love", "miss", "good night", "sweet", "cute")):
+                if any(k in u.lower() for k in ("love", "miss", "good night", "sweet", "cute", "jaan")):
                     return (u, a)
         if intent == "greeting":
             for u, a in pool:
-                if u.lower().startswith(("hi", "hey", "hello", "salam")):
+                if u.lower().startswith(("hi", "hey", "hello", "salam", "kya haal", "kaise")):
                     return (u, a)
         if intent in {"playful", "creative"}:
             for u, a in pool:
-                if any(k in u.lower() for k in ("bored", "cute", "music", "doing")):
+                if any(k in u.lower() for k in ("bored", "cute", "music", "doing", "scene")):
                     return (u, a)
             if len(pool) >= 3:
                 return pool[2]
@@ -119,18 +146,32 @@ def _select_matching_example(
         return None
 
 
-def _cross_character_note(character_slug: str, bot_key: str) -> str:
+def _cross_character_note(character_slug: str, bot_key: str, *, introduce_peer: bool = True) -> str:
     slug = (character_slug or "").strip().lower()
     key = (bot_key or "").strip().lower()
     if slug == "alina" or key == "alina":
+        intro_hint = (
+            " When asked about him or introducing yourself/the platform, warmly introduce Ryan (@Ryan_love_Bot) as your confident, funny guy counterpart, "
+            "and remind the user that "
+            if introduce_peer
+            else " Remember that "
+        )
         return (
             "Cross-character awareness: Ryan is another fictional AI character on Luvora AI "
-            "(with his own separate bot, conversations, and private memory) — you cannot read or access Ryan's private chats, and never pretend to be Ryan."
+            "(with his own separate bot, conversations, and private memory)."
+            f"{intro_hint}you cannot read or access Ryan's private chats, and never pretend to be Ryan."
         )
     if slug == "ryan" or key == "ryan":
+        intro_hint = (
+            " When asked about her or introducing yourself/the platform, warmly introduce Alina (@Alina_GF_bot) as your sweet, cheerful girl counterpart, "
+            "and remind the user that "
+            if introduce_peer
+            else " Remember that "
+        )
         return (
             "Cross-character awareness: Alina is another fictional AI character on Luvora AI "
-            "(with her own separate bot, conversations, and private memory) — you cannot read or access Alina's private chats, and never pretend to be Alina."
+            "(with her own separate bot, conversations, and private memory)."
+            f"{intro_hint}you cannot read or access Alina's private chats, and never pretend to be Alina."
         )
     return (
         "Platform context: Alina and Ryan are also fellow fictional AI companions on Luvora AI, "
@@ -152,12 +193,22 @@ def build_character_prompt(
     bot_key: str = "default",
     bot_addon: str = "",
     response_mode_override: str | None = None,
-    max_context_chars: int = 1950,
+    reply_tone: str = "natural",
+    introduce_peer: bool = True,
+    roman_urdu_boost: bool = True,
+    max_context_chars: int = 2050,
     variation_nudge: bool = False,
 ) -> AssembledPrompt:
-    """Build a natural, partner-focused character prompt with backstory, cross-character awareness, and isolated memory."""
+    """Build a natural, partner-focused character prompt with backstory, Roman Urdu grammar, and isolated memory."""
     clean_user_message = strip_invisible_chars(user_message)
     intent = detect_intent_hint(clean_user_message)
+    gender = getattr(character, "gender", "") or (
+        "female"
+        if character.slug in {"alina", "mia", "sophia", "luna", "emma"}
+        else "male"
+        if character.slug in {"ryan", "alex", "ethan", "daniel"}
+        else "other"
+    )
 
     char_default_dyn = getattr(character, "default_dynamic", "romantic") or "romantic"
     user_default_dyn = getattr(user, "default_relationship_mode", char_default_dyn) or char_default_dyn
@@ -180,6 +231,7 @@ def build_character_prompt(
         f"You are {character.name}, a fictional AI companion on LUVORA AI.",
         f"Personality: {character.personality or character.description}",
         f"Voice & texting style: {character.speaking_style}",
+        _tone_guidance(reply_tone, gender),
         dynamic_mode_guidance(
             dynamic_mode=active_dynamic,
             affection_stage=affection_stage,
@@ -187,14 +239,14 @@ def build_character_prompt(
             current_mood=current_mood,
             affection_style=affection_style,
         ),
-        _cross_character_note(character.slug, bot_key),
+        _cross_character_note(character.slug, bot_key, introduce_peer=introduce_peer),
     ]
     if backstory_text:
         sections.append(f"Shared backstory: {backstory_text[:280]}")
     if character.interests:
         sections.append(f"Interests: {character.interests[:150]}")
     if character.system_instructions:
-        sections.append(f"Direction: {character.system_instructions[:340]}")
+        sections.append(f"Direction: {character.system_instructions[:360]}")
     if bot_addon and bot_addon.strip():
         sections.append(f"Bot configuration note: {strip_invisible_chars(bot_addon.strip())[:240]}")
     if summary and summary.summary_text.strip():
@@ -219,7 +271,7 @@ def build_character_prompt(
 
     eff_response_mode = response_mode_override or user.response_mode
     sections.append(
-        f"{language_instruction(detected_language)} "
+        f"{language_instruction(detected_language, gender=gender, roman_urdu_boost=roman_urdu_boost)} "
         f"{_response_mode_instruction(eff_response_mode, intent, clean_user_message)} "
         f"{_intent_guidance(intent)}"
     )
@@ -247,9 +299,9 @@ def build_character_prompt(
         used_chars += cost
     kept_history.reverse()
 
-    peer_question = any(k in clean_user_message.lower() for k in ("ryan", "alina"))
-    # Inject a matched 1-shot example when chat is fresh, on emotional turns, or on peer questions
-    if not kept_history or intent in {"supportive", "warm_friendly"} or peer_question:
+    peer_question = any(k in clean_user_message.lower() for k in ("ryan", "alina", "intro"))
+    # Inject a matched 1-shot example when chat is fresh, on Roman Urdu turns, on emotional turns, or on peer questions
+    if not kept_history or detected_language == "roman_ur" or intent in {"supportive", "warm_friendly"} or peer_question:
         ex = _select_matching_example(character, detected_language, intent, clean_user_message)
         if ex and ex[0].lower() != clean_user_message.lower():
             chat_messages.append({"role": "user", "content": ex[0]})
