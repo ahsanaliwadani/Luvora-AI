@@ -75,28 +75,67 @@ def redact_secrets(text: str) -> str:
     return cleaned
 
 
-# Verbatim robotic support-bot clichés trimmed softly from small local model outputs
+# Verbatim robotic support-bot & assistant clichés stripped cleanly from small local model outputs
 _ROBOTIC_PREFIX_RE = re.compile(
-    r"^(?:as an ai(?: language model)?[,.!\s]+|certainly[!.,\s]+|of course[!.,\s]+(?=(?:i|here)))",
+    r"^(?:as an ai(?: language model)?[,.!\s]+|certainly[!.,\s]+|of course[!.,\s]+(?=(?:i|here))|sure[,!.\s]+here(?:'s| is)\b[^:\n]*:\s*|(?:oh|hi there)[,!.\s]+it (?:looks|seems) like you might have (?:written|typed|made)[^.?!\n]*[.?!]\s*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ASSISTANT_SENTENCE_RE = re.compile(
+    r"(?:^|\s+)(?:"
+    r"how (?:can|may|could) i (?:help|assist)(?: you)?(?: today| right now)?[?!.]*"
+    r"|what can i (?:help|assist)(?: you)? with(?: today)?[?!.]*"
+    r"|is there anything else i can (?:help|assist|do)(?: for)?(?: you)?(?: with)?(?: today)?[?!.]*"
+    r"|let me know (?:if|how) (?:i can help|you need anything else)[^.?!\n]*[.?!]*"
+    r"|i(?:'m| am) here to (?:help|assist)(?: you)?(?: with anything)?[^.?!\n]*[.?!]*"
+    r"|feel free to (?:ask|share)[^.?!\n]*[.?!]*"
+    r"|ready to (?:share something about your day|start a new conversation)[^.?!\n]*[.?!]*"
+    r"|how about we start a new conversation[?!.]*"
+    r"|how about i say [\"']hello[\"'][^.?!\n]*[.?!]*"
+    r"|happy to help[!.]*"
+    r")",
     re.IGNORECASE,
 )
-_ROBOTIC_TAIL_RE = re.compile(
-    r"(?:\s*(?:how (?:can|may) i (?:help|assist) you(?: today)?|what can i (?:help|assist) you with(?: today)?|is there anything else i can (?:help|assist)(?: you)? with(?: today)?|feel free to ask(?: if you have any questions)?|let me know if you need anything else)[?!.\s]*)+$",
-    re.IGNORECASE,
-)
+_MD_HEADING_RE = re.compile(r"^#{1,4}\s+", re.MULTILINE)
 
 
 def sanitize_model_output(text: str) -> str:
-    """Scrub accidental credentials, LLM control tags, and robotic support-bot clichés from replies."""
+    """Scrub accidental credentials, LLM control tags, essay headings, and assistant clichés from replies."""
     cleaned = redact_secrets(strip_invisible_chars(text or ""))
     cleaned = _CONTROL_TAG_RE.sub("", cleaned).strip()
+    cleaned = _MD_HEADING_RE.sub("", cleaned).strip()
     candidate = _ROBOTIC_PREFIX_RE.sub("", cleaned).strip()
     if candidate:
         cleaned = candidate
-    trimmed = _ROBOTIC_TAIL_RE.sub("", cleaned).strip()
-    if trimmed:
-        cleaned = trimmed
+    stripped = _ASSISTANT_SENTENCE_RE.sub("", cleaned).strip()
+    if stripped:
+        cleaned = stripped
+    # Remove any dangling double spaces after sentence stripping
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned
+
+
+def is_repetitive_reply(candidate: str, previous_replies: list[str], *, threshold: float = 0.68) -> bool:
+    """Detect verbatim repeated replies or high token overlap against recent assistant turns."""
+    norm = lambda s: re.findall(r"[a-z0-9\u0600-\u06ff]+", strip_invisible_chars(s or "").lower())
+    cand_tokens = norm(candidate)
+    if len(cand_tokens) < 3:
+        return False
+    cand_set = set(cand_tokens)
+    cand_flat = " ".join(cand_tokens)
+    for prev in previous_replies[-3:]:
+        prev_tokens = norm(prev)
+        if not prev_tokens:
+            continue
+        prev_flat = " ".join(prev_tokens)
+        if cand_flat == prev_flat:
+            return True
+        prev_set = set(prev_tokens)
+        jaccard = len(cand_set & prev_set) / max(len(cand_set | prev_set), 1)
+        if jaccard >= threshold:
+            return True
+        if len(cand_tokens) >= 5 and len(prev_tokens) >= 5 and cand_tokens[:5] == prev_tokens[:5]:
+            return True
+    return False
 
 
 class SecretRedactingFilter(logging.Filter):
@@ -140,22 +179,29 @@ def detect_unsafe_request(text: str) -> str | None:
 
 
 def detect_intent_hint(text: str) -> str:
-    """Lightweight zero-RAM intent classifier guiding small quantized models."""
+    """Lightweight zero-RAM intent classifier guiding small quantized models across EN/UR/Roman Urdu."""
     low = strip_invisible_chars(text or "").lower().strip()
     if not low:
         return "general"
-    if re.search(r"\b(sad|stressed|anxious|tired|worried|upset|tension|pareshan|udaas|lonely|akela)\b", low):
+    if re.search(
+        r"\b(sad|stressed|anxious|tired|exhausted|worried|upset|tension|pareshan|udaas|lonely|akela|rough day|bad day|mood off|acha nahi|bura din|thak|bura laga|mushkil|neend nahi)\b",
+        low,
+    ):
         return "supportive"
-    if re.search(r"\b(joke|funny|laugh|mazaak|hasao|bore|bored)\b", low):
+    if re.search(r"\b(joke|funny|laugh|mazaak|hasao|bore|bored|bor ho|entertain)\b", low):
         return "playful"
     if re.search(r"\b(code|python|bug|error|script|linux|server|api|sql|how to|explain|sikhao)\b", low):
         return "structured_help"
-    if re.search(r"\b(story|idea|brainstorm|poem|creative|kahani|design)\b", low):
+    if re.search(r"\b(story|idea|brainstorm|poem|creative|kahani|design|dream|imagine)\b", low):
         return "creative"
-    if re.search(r"\b(my love|janu|jaan|sweetheart|dear|bestie|miss you|miss u|cutie|pyare|pyari|dost|yaar)\b", low):
+    if re.search(r"\b(my love|love you|luv u|i love u|janu|jaan|baby|babe|sweetheart|dear|miss you|miss u|yaad aa|cutie|pyare|pyari|dost|yaar|good night|gn|sweet dreams|hug|kiss)\b", low):
         return "warm_friendly"
-    if re.search(r"^(hi+|hlo+|helo+|heloi+|hello+|hey+|salam|assalam|aoa|yo|good morning|good night|gm|gn)\b", low):
+    if re.search(r"^(hi+|hlo+|helo+|heloi+|hello+|hey+|heyy+|salam|assalam|aoa|yo|good morning|gm)\b", low):
         return "greeting"
+    if re.search(r"^(ok+|okay|hmm+|hm+|acha|accha|haan|han|yes|yep|nope|nah|k|lol|haha+)\W*$", low):
+        return "casual_short"
+    if re.search(r"^[?\.!,\s]{1,12}$", low):
+        return "unclear"
     return "general"
 
 

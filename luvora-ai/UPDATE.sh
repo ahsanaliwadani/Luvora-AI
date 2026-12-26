@@ -39,6 +39,25 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-a
   fi
 fi
 
-sleep 2
-"${APP_DIR}/HEALTHCHECK.sh" || true
-echo "Update complete."
+echo "Waiting for API server on http://127.0.0.1:8000..."
+READY=0
+for i in $(seq 1 20); do
+  if curl -fsS --max-time 2 "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
+    READY=1
+    break
+  fi
+  sleep 1
+done
+
+if "${APP_DIR}/HEALTHCHECK.sh"; then
+  echo "Update complete."
+else
+  echo "=== Recent luvora-ai logs ==="
+  if [[ "${EUID}" -eq 0 ]]; then
+    journalctl -u luvora-ai -n 30 --no-pager || true
+  else
+    sudo journalctl -u luvora-ai -n 30 --no-pager || true
+  fi
+  echo "Update finished with health check errors (see logs above)."
+  exit 1
+fi

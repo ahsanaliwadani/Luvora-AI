@@ -18,10 +18,12 @@ from app.admin.routes import router as admin_router
 from app.api.routes import router as api_router
 from app.config import get_settings
 from app.database import init_db, session_scope
-from app.security.sanitize import SecretRedactingFilter
+from app.security.sanitize import SecretRedactingFilter, redact_secrets
 from app.services.character_service import seed_default_characters
 from app.services.usage_service import seed_default_plans
-from app.telegram.bot import build_telegram_application, register_bot_commands
+from app.telegram.bot import build_all_telegram_applications, register_bot_commands
+
+logger = logging.getLogger(__name__)
 
 
 def _configure_logging() -> None:
@@ -51,33 +53,49 @@ async def lifespan(app: FastAPI):
         seed_default_characters(db)
         ensure_initial_admin(db)
 
-    # Initialize Telegram bot application if token is present
-    tg_app = build_telegram_application()
-    app.state.telegram_app = tg_app
-    if tg_app is not None:
-        await tg_app.initialize()
-        await tg_app.start()
-        await register_bot_commands(tg_app)
-        if settings.effective_telegram_mode == "webhook" and settings.webhook_secret_token:
-            await tg_app.bot.set_webhook(
-                url=settings.webhook_full_url,
-                secret_token=settings.webhook_secret_token,
-                drop_pending_updates=True,
-            )
-
-    # Warm up the active local AI model in the background so boot stays instant
     import asyncio
     from app.services.ai_engine import ai_engine
 
-    warmup_task = asyncio.create_task(ai_engine.warmup())
+    bg_tasks: list[asyncio.Task] = []
+
+    # Initialize all configured Telegram bot applications (Alina, Ryan, or legacy fallback)
+    tg_apps = build_all_telegram_applications()
+    app.state.telegram_apps = tg_apps
+    app.state.telegram_app = tg_apps.get("default") or next(iter(tg_apps.values()), None)
+
+    started_apps = []
+    for bot_key, tg_app in tg_apps.items():
+        try:
+            await tg_app.initialize()
+            await tg_app.start()
+            started_apps.append((bot_key, tg_app))
+            bg_tasks.append(asyncio.create_task(register_bot_commands(tg_app, bot_key=bot_key)))
+            secret_tok = settings.webhook_secret_for(bot_key)
+            webhook_url = settings.webhook_full_url_for(bot_key)
+            if settings.effective_telegram_mode == "webhook" and secret_tok and webhook_url:
+                await tg_app.bot.set_webhook(
+                    url=webhook_url,
+                    secret_token=secret_tok,
+                    drop_pending_updates=True,
+                )
+                logger.info("Configured webhook for bot '%s' -> %s", bot_key, webhook_url)
+        except Exception as exc:
+            logger.warning("Failed initializing Telegram bot '%s': %s", bot_key, redact_secrets(str(exc)))
+
+    # Warm up the active local AI model in the background so boot stays instant
+    bg_tasks.append(asyncio.create_task(ai_engine.warmup()))
 
     yield
 
-    if not warmup_task.done():
-        warmup_task.cancel()
-    if tg_app is not None:
-        await tg_app.stop()
-        await tg_app.shutdown()
+    for task in bg_tasks:
+        if not task.done():
+            task.cancel()
+    for bot_key, tg_app in reversed(started_apps):
+        try:
+            await tg_app.stop()
+            await tg_app.shutdown()
+        except Exception as exc:
+            logger.warning("Error shutting down Telegram bot '%s': %s", bot_key, redact_secrets(str(exc)))
 
 
 def create_app() -> FastAPI:

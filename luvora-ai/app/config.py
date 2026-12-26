@@ -37,7 +37,15 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./data/luvora.db"
     sync_database_url: str = "sqlite:///./data/luvora.db"
 
-    # Telegram
+    # Telegram (Dual Independent Bots: Alina & Ryan + optional legacy fallback)
+    alina_bot_token: str = ""
+    alina_bot_username: str = ""
+    alina_webhook_path: str = "/api/telegram/webhook/alina"
+    alina_webhook_secret_token: str = ""
+    ryan_bot_token: str = ""
+    ryan_bot_username: str = ""
+    ryan_webhook_path: str = "/api/telegram/webhook/ryan"
+    ryan_webhook_secret_token: str = ""
     telegram_bot_token: str = ""
     telegram_bot_username: str = ""
     telegram_mode: Literal["polling", "webhook"] = "polling"
@@ -56,7 +64,7 @@ class Settings(BaseSettings):
     ollama_queue_max_size: int = Field(default=10, ge=1, le=100)
     ollama_num_ctx: int = Field(default=768, ge=256, le=8192)
     ollama_num_threads: int = Field(default=0, ge=0, le=16)  # 0 = auto-detect host CPUs
-    ollama_temperature: float = Field(default=0.78, ge=0.0, le=2.0)
+    ollama_temperature: float = Field(default=0.82, ge=0.0, le=2.0)
     ollama_top_p: float = Field(default=0.9, ge=0.1, le=1.0)
     ollama_max_tokens: int = Field(default=105, ge=32, le=1024)
     ollama_ram_warn_percent: int = Field(default=88, ge=50, le=98)
@@ -111,14 +119,62 @@ class Settings(BaseSettings):
     def allowed_hosts_list(self) -> list[str]:
         return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
 
-    @property
-    def webhook_full_url(self) -> str:
+    def bot_token_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key == "alina":
+            return self.alina_bot_token.strip()
+        if key == "ryan":
+            return self.ryan_bot_token.strip()
+        return self.telegram_bot_token.strip()
+
+    def bot_username_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key == "alina":
+            return self.alina_bot_username.strip().lstrip("@")
+        if key == "ryan":
+            return self.ryan_bot_username.strip().lstrip("@")
+        return self.telegram_bot_username.strip().lstrip("@")
+
+    def webhook_path_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key == "alina":
+            path = self.alina_webhook_path or "/api/telegram/webhook/alina"
+        elif key == "ryan":
+            path = self.ryan_webhook_path or "/api/telegram/webhook/ryan"
+        else:
+            path = self.telegram_webhook_path or "/api/telegram/webhook"
+        return path if path.startswith("/") else f"/{path}"
+
+    def webhook_full_url_for(self, bot_key: str) -> str:
         if not self.public_base_url:
             return ""
-        path = self.telegram_webhook_path
-        if not path.startswith("/"):
-            path = f"/{path}"
-        return f"{self.public_base_url}{path}"
+        return f"{self.public_base_url}{self.webhook_path_for(bot_key)}"
+
+    def webhook_secret_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key == "alina" and self.alina_webhook_secret_token.strip():
+            return self.alina_webhook_secret_token.strip()
+        if key == "ryan" and self.ryan_webhook_secret_token.strip():
+            return self.ryan_webhook_secret_token.strip()
+        return self.webhook_secret_token.strip()
+
+    def configured_bot_keys(self) -> list[str]:
+        keys: list[str] = []
+        if self.alina_bot_token.strip():
+            keys.append("alina")
+        if self.ryan_bot_token.strip():
+            keys.append("ryan")
+        if not keys and self.telegram_bot_token.strip():
+            keys.append("default")
+        return keys
+
+    @property
+    def any_telegram_configured(self) -> bool:
+        return bool(self.alina_bot_token.strip() or self.ryan_bot_token.strip() or self.telegram_bot_token.strip())
+
+    @property
+    def webhook_full_url(self) -> str:
+        return self.webhook_full_url_for("default")
 
     @property
     def effective_telegram_mode(self) -> Literal["polling", "webhook"]:

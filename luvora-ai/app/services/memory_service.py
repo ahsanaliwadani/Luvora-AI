@@ -10,9 +10,16 @@ from sqlalchemy.orm import Session
 from app.models.conversation import ConversationSummary, MemoryRecord, Message
 from app.models.user import User
 from app.security.sanitize import contains_sensitive_pii, safe_truncate
+from app.services.bot_registry import DUAL_BOT_KEYS, memory_namespace, normalize_bot_key
 
-_NICKNAME_RE = re.compile(r"\b(?:call me|my name is|mera naam|mujhe)\s+([A-Za-z][A-Za-z0-9 _'-]{1,24})\b", re.IGNORECASE)
-_INTEREST_RE = re.compile(r"\b(?:i love|i really like|my hobby is|i enjoy|mujhe pasand hai)\s+([^.!?\n]{3,60})", re.IGNORECASE)
+_NICKNAME_RE = re.compile(
+    r"\b(?:call me|my name is|mera naam|mujhe\s+bulao)\s+([A-Za-z][A-Za-z0-9 _'-]{1,24})\b",
+    re.IGNORECASE,
+)
+_INTEREST_RE = re.compile(
+    r"\b(?:i love|i really like|my hobby is|my favorite (?:\w+ )?is|i enjoy|i'm into|mujhe pasand hai|mera fav(?:ou?rite)? (?:\w+ )?hai)\s+([^.!?\n]{3,60})",
+    re.IGNORECASE,
+)
 _STYLE_RE = re.compile(r"\b(?:keep replies|please reply|talk to me)\s+(short|brief|detailed|calm|funny|casual)\b", re.IGNORECASE)
 
 
@@ -21,9 +28,16 @@ def list_user_memories(
     *,
     user_id: str,
     character_id: str | None = None,
+    bot_key: str = "default",
     limit: int = 20,
 ) -> list[MemoryRecord]:
+    key = normalize_bot_key(bot_key)
     stmt = select(MemoryRecord).where(MemoryRecord.user_id == user_id)
+    if key in DUAL_BOT_KEYS:
+        ns = memory_namespace(key, user_id)
+        stmt = stmt.where(MemoryRecord.namespace == ns)
+    elif bot_key:
+        stmt = stmt.where(or_(MemoryRecord.bot_key == key, MemoryRecord.bot_key == "", MemoryRecord.bot_key.is_(None)))
     if character_id is not None:
         stmt = stmt.where(or_(MemoryRecord.character_id.is_(None), MemoryRecord.character_id == character_id))
     stmt = stmt.order_by(MemoryRecord.updated_at.desc()).limit(limit)
@@ -38,6 +52,7 @@ def save_memory(
     memory_key: str,
     memory_value: str,
     character_id: str | None = None,
+    bot_key: str = "default",
     source: str = "user",
     confidence: float = 0.85,
     max_items: int = 40,
@@ -50,8 +65,12 @@ def save_memory(
         # Refuse automatic storage of emails, phone numbers, IDs, addresses, passwords, etc.
         return None
 
+    norm_bot = normalize_bot_key(bot_key)
+    ns = memory_namespace(norm_bot, user_id)
+
     stmt = select(MemoryRecord).where(
         MemoryRecord.user_id == user_id,
+        MemoryRecord.namespace == ns,
         MemoryRecord.character_id == character_id,
         MemoryRecord.category == category,
         MemoryRecord.memory_key == cleaned_key,
@@ -59,19 +78,21 @@ def save_memory(
     existing = db.scalar(stmt)
     if existing:
         existing.memory_value = cleaned_value
+        existing.bot_key = norm_bot
         existing.confidence = max(existing.confidence, confidence)
         db.flush()
         return existing
 
-    current_count = len(list_user_memories(db, user_id=user_id, limit=max_items + 5))
+    current_count = len(list_user_memories(db, user_id=user_id, bot_key=norm_bot, limit=max_items + 5))
     if current_count >= max_items:
-        # Evict oldest extracted record before refusing
-        oldest = db.scalar(
-            select(MemoryRecord)
-            .where(MemoryRecord.user_id == user_id, MemoryRecord.source == "extracted")
-            .order_by(MemoryRecord.updated_at.asc())
-            .limit(1)
+        # Evict oldest extracted record inside this bot's namespace before refusing
+        oldest_stmt = select(MemoryRecord).where(
+            MemoryRecord.user_id == user_id,
+            MemoryRecord.source == "extracted",
         )
+        if norm_bot in DUAL_BOT_KEYS:
+            oldest_stmt = oldest_stmt.where(MemoryRecord.namespace == ns)
+        oldest = db.scalar(oldest_stmt.order_by(MemoryRecord.updated_at.asc()).limit(1))
         if oldest:
             db.delete(oldest)
             db.flush()
@@ -81,6 +102,8 @@ def save_memory(
     record = MemoryRecord(
         user_id=user_id,
         character_id=character_id,
+        bot_key=norm_bot,
+        namespace=ns,
         category=category,
         memory_key=cleaned_key,
         memory_value=cleaned_value,
@@ -98,23 +121,27 @@ def extract_and_store_memories(
     user: User,
     character_id: str,
     user_text: str,
+    bot_key: str = "default",
     max_items: int = 40,
 ) -> list[MemoryRecord]:
-    """Conservative, regex-based memory extraction skipping all sensitive data."""
+    """Conservative, regex-based memory extraction isolated per bot namespace."""
     if not user.memory_enabled or contains_sensitive_pii(user_text):
         return []
 
+    norm_bot = normalize_bot_key(bot_key)
     saved: list[MemoryRecord] = []
 
     match_name = _NICKNAME_RE.search(user_text)
     if match_name:
         nickname = match_name.group(1).strip(" .,'\"")
         if 2 <= len(nickname) <= 24:
-            user.preferred_nickname = nickname
+            if norm_bot == "default":
+                user.preferred_nickname = nickname
             rec = save_memory(
                 db,
                 user_id=user.id,
                 character_id=None,
+                bot_key=norm_bot,
                 category="nickname",
                 memory_key="preferred_name",
                 memory_value=nickname,
@@ -133,6 +160,7 @@ def extract_and_store_memories(
                 db,
                 user_id=user.id,
                 character_id=character_id,
+                bot_key=norm_bot,
                 category="interest",
                 memory_key=f"topic_{topic.lower()[:20].replace(' ', '_')}",
                 memory_value=topic,
@@ -146,16 +174,18 @@ def extract_and_store_memories(
     match_style = _STYLE_RE.search(user_text)
     if match_style:
         style = match_style.group(1).lower()
-        if style in {"short", "brief"}:
-            user.response_mode = "short"
-        elif style == "detailed":
-            user.response_mode = "detailed"
-        else:
-            user.communication_style = style
+        if norm_bot == "default":
+            if style in {"short", "brief"}:
+                user.response_mode = "short"
+            elif style == "detailed":
+                user.response_mode = "detailed"
+            else:
+                user.communication_style = style
         rec = save_memory(
             db,
             user_id=user.id,
             character_id=None,
+            bot_key=norm_bot,
             category="style",
             memory_key="response_style",
             memory_value=style,
@@ -169,8 +199,15 @@ def extract_and_store_memories(
     return saved
 
 
-def delete_all_user_memories(db: Session, *, user_id: str) -> int:
-    result = db.execute(delete(MemoryRecord).where(MemoryRecord.user_id == user_id))
+def delete_all_user_memories(db: Session, *, user_id: str, bot_key: str | None = None) -> int:
+    stmt = delete(MemoryRecord).where(MemoryRecord.user_id == user_id)
+    if bot_key is not None:
+        norm_bot = normalize_bot_key(bot_key)
+        if norm_bot in DUAL_BOT_KEYS:
+            stmt = stmt.where(MemoryRecord.namespace == memory_namespace(norm_bot, user_id))
+        else:
+            stmt = stmt.where(MemoryRecord.bot_key == norm_bot)
+    result = db.execute(stmt)
     db.flush()
     return int(result.rowcount or 0)
 

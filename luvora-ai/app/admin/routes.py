@@ -40,8 +40,18 @@ from app.schemas.api import (
 )
 from app.security.audit import write_audit_log
 from app.security.hashing import hash_password
-from app.services.ai_engine import ai_engine
+from app.services.ai_engine import RECOMMENDED_MODELS, ai_engine, validate_model_tag
+from app.services.bot_registry import (
+    ALL_BOT_KEYS,
+    BOT_SPECS,
+    DUAL_BOT_KEYS,
+    get_bot_runtime_config,
+    get_bot_stats,
+    normalize_bot_key,
+    save_bot_runtime_config,
+)
 from app.services.character_service import get_character_by_id, list_characters, serialize_character
+from app.services.relationship_service import VALID_DYNAMIC_MODES, affection_stage_for_score, normalize_dynamic_mode
 from app.services.usage_service import adjust_credits, assign_plan, export_user_data, get_active_plan_for_user
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -158,6 +168,7 @@ def get_me(auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_sess
 
 @router.get("/overview")
 async def get_overview(
+    request: Request,
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -173,6 +184,26 @@ async def get_overview(
     db_ok = check_database_health(db)
     ai_health = await ai_engine.check_health()
 
+    tg_apps = getattr(request.app.state, "telegram_apps", None) or {}
+    bots_summary = []
+    for bot_key in DUAL_BOT_KEYS:
+        spec = BOT_SPECS[bot_key]
+        cfg = get_bot_runtime_config(db, bot_key)
+        stats = get_bot_stats(db, bot_key)
+        bots_summary.append(
+            {
+                "bot_key": bot_key,
+                "display_name": spec["display_name"],
+                "gender": spec["gender"],
+                "token_configured": bool(settings.bot_token_for(bot_key)),
+                "username": settings.bot_username_for(bot_key),
+                "enabled": bool(cfg.get("enabled", True)),
+                "running_in_app": bot_key in tg_apps,
+                "webhook_path": settings.webhook_path_for(bot_key),
+                "stats": stats,
+            }
+        )
+
     return {
         "total_users": total_users,
         "active_users_24h": active_users,
@@ -181,8 +212,11 @@ async def get_overview(
         "enabled_characters": enabled_characters,
         "database_status": "healthy" if db_ok else "error",
         "telegram_mode": settings.effective_telegram_mode,
-        "telegram_configured": bool(settings.telegram_bot_token),
+        "telegram_configured": settings.any_telegram_configured,
+        "alina_configured": bool(settings.alina_bot_token.strip()),
+        "ryan_configured": bool(settings.ryan_bot_token.strip()),
         "webhook_url": settings.webhook_full_url if settings.effective_telegram_mode == "webhook" else "",
+        "bots_summary": bots_summary,
         "ai": ai_health,
     }
 
@@ -230,6 +264,9 @@ def list_users(
                 "daily_limit": plan.daily_message_limit,
                 "credit_balance": u.credit_balance,
                 "preferred_language": u.preferred_language,
+                "response_mode": u.response_mode,
+                "communication_style": getattr(u, "communication_style", "friendly"),
+                "memory_enabled": bool(u.memory_enabled),
                 "last_active_at": u.last_active_at.isoformat() if u.last_active_at else None,
                 "created_at": u.created_at.isoformat() if u.created_at else None,
             }
@@ -325,10 +362,12 @@ def admin_export_user(
 
 @router.get("/characters")
 def admin_list_characters(
+    gender: str | None = Query(default=None),
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return {"items": [serialize_character(c) for c in list_characters(db)]}
+    g = gender if gender in {"female", "male"} else None
+    return {"items": [serialize_character(c) for c in list_characters(db, gender=g)]}
 
 
 @router.post("/characters", status_code=201)
@@ -346,10 +385,15 @@ def admin_create_character(
     char = Character(
         slug=payload.slug,
         name=payload.name,
+        gender=payload.gender,
         tagline=payload.tagline,
         description=payload.description,
         personality=payload.personality,
         speaking_style=payload.speaking_style,
+        backstory=payload.backstory,
+        affection_style=payload.affection_style,
+        default_dynamic=payload.default_dynamic,
+        mood_tags=payload.mood_tags,
         interests=payload.interests,
         language_preferences=payload.language_preferences,
         system_instructions=payload.system_instructions,
@@ -473,9 +517,15 @@ async def update_ai_settings(
 ) -> dict[str, Any]:
     admin, session = auth
     verify_csrf(request, session)
+    try:
+        primary_model = validate_model_tag(payload.primary_model) if payload.primary_model is not None else None
+        fallback_model = validate_model_tag(payload.fallback_model) if payload.fallback_model is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     ai_engine.update_runtime_config(
-        primary_model=payload.primary_model,
-        fallback_model=payload.fallback_model,
+        primary_model=primary_model,
+        fallback_model=fallback_model,
         temperature=payload.temperature,
         top_p=payload.top_p,
         max_tokens=payload.max_tokens,
@@ -491,6 +541,61 @@ async def update_ai_settings(
     write_audit_log(db, action="ai.settings_updated", actor_id=admin.id, target_type="system_settings", target_id="ai_runtime", details=payload.model_dump(exclude_none=True))
     db.commit()
     return {"status": "updated", "health": await ai_engine.check_health()}
+
+
+@router.get("/ai/catalog")
+async def admin_ai_catalog(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    reachable, installed, error = await ai_engine.list_installed_models(use_cache=False)
+    items = [
+        {**item, "installed": item["tag"] in installed}
+        for item in RECOMMENDED_MODELS
+    ]
+    return {
+        "ollama_reachable": reachable,
+        "installed_models": installed,
+        "recommended": items,
+        "pull_status": ai_engine.get_pull_status(),
+        "error": error,
+    }
+
+
+@router.post("/ai/pull")
+async def admin_ai_pull_model(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    raw_model = str(body.get("model", "")).strip()
+    try:
+        model_tag = validate_model_tag(raw_model)
+        status_payload = ai_engine.start_model_pull(model_tag)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action="ai.model_pull_started",
+        actor_id=admin.id,
+        target_type="ai_engine",
+        target_id=model_tag,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return status_payload
+
+
+@router.get("/ai/pull-status")
+def admin_ai_pull_status(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    return ai_engine.get_pull_status()
 
 
 @router.post("/ai/warmup")
@@ -535,15 +640,88 @@ def list_conversation_metadata(
                 "id": c.id,
                 "user_id": c.user_id,
                 "character_name": char.name if char else "Deleted",
+                "bot_key": getattr(c, "bot_key", "default") or "default",
                 "channel": c.channel,
                 "message_count": c.message_count,
                 "detected_language": c.detected_language,
+                "dynamic_mode": getattr(c, "dynamic_mode", "romantic"),
+                "affection_score": int(getattr(c, "affection_score", 20) or 20),
+                "affection_stage": getattr(c, "affection_stage", "Spark") or "Spark",
+                "current_mood": getattr(c, "current_mood", "warm") or "warm",
+                "custom_backstory": getattr(c, "custom_backstory", "") or "",
                 "is_flagged": c.is_flagged,
                 "flag_reason": c.flag_reason,
                 "updated_at": c.updated_at.isoformat() if c.updated_at else None,
             }
         )
     return {"items": items}
+
+
+@router.patch("/conversations/{conversation_id}/relationship")
+async def admin_update_conversation_relationship(
+    conversation_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Adjust conversation relationship vibe, affection meter, mood, or custom backstory (audited)."""
+    from app.security.sanitize import safe_truncate
+
+    admin, session = auth
+    verify_csrf(request, session)
+    conv = db.get(Conversation, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    body = await request.json()
+    changes: dict[str, Any] = {}
+    if "dynamic_mode" in body:
+        mode = str(body["dynamic_mode"]).strip().lower()
+        if mode not in VALID_DYNAMIC_MODES:
+            raise HTTPException(status_code=400, detail="Invalid relationship dynamic mode.")
+        conv.dynamic_mode = mode
+        changes["dynamic_mode"] = mode
+    if "affection_score" in body:
+        try:
+            score = int(body["affection_score"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Affection score must be an integer (0-100).") from exc
+        score = max(0, min(100, score))
+        conv.affection_score = score
+        conv.affection_stage = affection_stage_for_score(score)
+        changes["affection_score"] = score
+    if "current_mood" in body:
+        mood = safe_truncate(str(body["current_mood"]).strip().lower(), 32)
+        if not mood:
+            raise HTTPException(status_code=400, detail="Mood cannot be empty.")
+        conv.current_mood = mood
+        changes["current_mood"] = mood
+    if "custom_backstory" in body:
+        story = safe_truncate(str(body["custom_backstory"]).strip(), 600)
+        conv.custom_backstory = story
+        changes["custom_backstory_len"] = len(story)
+
+    if not changes:
+        raise HTTPException(status_code=400, detail="No valid relationship fields supplied.")
+
+    write_audit_log(
+        db,
+        action="conversation.relationship_updated",
+        actor_id=admin.id,
+        target_type="conversation",
+        target_id=conversation_id,
+        details=changes,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {
+        "id": conv.id,
+        "dynamic_mode": conv.dynamic_mode,
+        "affection_score": conv.affection_score,
+        "affection_stage": conv.affection_stage,
+        "current_mood": conv.current_mood,
+        "custom_backstory": conv.custom_backstory,
+    }
 
 
 @router.post("/conversations/{conversation_id}/moderate-view")
@@ -709,7 +887,10 @@ def get_system_settings(auth: tuple[AdminUser, AdminSession] = Depends(get_curre
         "app_env": settings.app_env,
         "public_base_url": settings.public_base_url,
         "telegram_mode": settings.effective_telegram_mode,
-        "telegram_configured": bool(settings.telegram_bot_token),
+        "telegram_configured": settings.any_telegram_configured,
+        "alina_configured": bool(settings.alina_bot_token.strip()),
+        "ryan_configured": bool(settings.ryan_bot_token.strip()),
+        "legacy_bot_configured": bool(settings.telegram_bot_token.strip()),
         "webhook_secret_configured": bool(settings.webhook_secret_token),
         "ollama_host": settings.ollama_host,
         "ollama_primary_model": ai_engine.primary_model,
@@ -803,11 +984,16 @@ def admin_duplicate_character(
     clone = Character(
         slug=candidate_slug,
         name=f"{source.name} {idx}",
+        gender=getattr(source, "gender", "female"),
         tagline=source.tagline,
         avatar_url="",
         description=source.description,
         personality=source.personality,
         speaking_style=source.speaking_style,
+        backstory=getattr(source, "backstory", ""),
+        affection_style=getattr(source, "affection_style", "warm, attentive & playfully teasing"),
+        default_dynamic=getattr(source, "default_dynamic", "romantic"),
+        mood_tags=getattr(source, "mood_tags", "warm, affectionate, teasing, caring"),
         interests=source.interests,
         language_preferences=source.language_preferences,
         system_instructions=source.system_instructions,
@@ -933,7 +1119,7 @@ def admin_refresh_default_characters(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Sync the 5 starter characters with updated warm personas, 1-shot examples, and studio portraits without touching user chats."""
+    """Sync all 8 starter companions with updated distinctive personas, multi-language examples, and studio portraits without touching user chats."""
     from app.services.character_service import refresh_default_characters
 
     admin, session = auth
@@ -970,6 +1156,7 @@ async def admin_test_chat(
     response_mode = str(body.get("response_mode", "normal")).strip()
     if response_mode not in {"short", "normal", "detailed"}:
         response_mode = "normal"
+    dynamic_mode = normalize_dynamic_mode(body.get("dynamic_mode"), fallback=getattr(char, "default_dynamic", "romantic"))
     if not message:
         raise HTTPException(status_code=400, detail="Enter a test message.")
 
@@ -991,6 +1178,7 @@ async def admin_test_chat(
         preferred_nickname=admin.username,
         preferred_language="auto",
         response_mode=response_mode,
+        default_relationship_mode=dynamic_mode,
         memory_enabled=False,
     )
     detected_lang = detect_language(message, preferred="auto")
@@ -1002,6 +1190,7 @@ async def admin_test_chat(
         recent_messages=[],
         user_message=message,
         detected_language=detected_lang,
+        dynamic_mode_override=dynamic_mode,
     )
     from app.services.conversation_service import _mode_max_tokens
 
@@ -1017,6 +1206,7 @@ async def admin_test_chat(
         "estimated_tokens": assembled.estimated_tokens,
         "intent_hint": assembled.intent_hint,
         "detected_language": detected_lang,
+        "dynamic_mode": dynamic_mode,
         "character": char.name,
         "error_code": result.error_code,
     }
@@ -1057,36 +1247,85 @@ async def admin_telegram_broadcast(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Send a rate-limited announcement to active Telegram users (supports dry_run preview)."""
+    """Send a rate-limited announcement to active Telegram users (supports dry_run & per-bot targeting)."""
     import asyncio
+    from app.models.user import UserPreference
 
     admin, session = auth
     verify_csrf(request, session)
     body = await request.json()
     text = str(body.get("message", "")).strip()
     dry_run = bool(body.get("dry_run", True))
+    raw_bot = str(body.get("bot_key", "all")).strip().lower()
+    if raw_bot not in {"all", *ALL_BOT_KEYS}:
+        raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, or default.")
     if len(text) < 3 or len(text) > 1500:
         raise HTTPException(status_code=400, detail="Message must be between 3 and 1500 characters.")
 
-    accounts = list(
-        db.scalars(
+    tg_apps = getattr(request.app.state, "telegram_apps", None) or {}
+    if not tg_apps and getattr(request.app.state, "telegram_app", None):
+        tg_apps = {"default": request.app.state.telegram_app}
+
+    target_keys = list(DUAL_BOT_KEYS) if raw_bot == "all" else [raw_bot]
+    if raw_bot == "all" and not any(k in tg_apps for k in DUAL_BOT_KEYS) and "default" in tg_apps:
+        target_keys = ["default"]
+
+    # Build (bot_key, chat_id) delivery pairs scoped to users who interacted with each bot
+    deliveries: list[tuple[str, int]] = []
+    seen_pairs: set[tuple[str, int]] = set()
+    active_accounts = {
+        acc.user_id: acc.chat_id
+        for acc in db.scalars(
             select(TelegramAccount)
             .join(User, User.id == TelegramAccount.user_id)
             .where(User.status == "active", TelegramAccount.chat_id.is_not(None))
         ).all()
-    )
-    if dry_run:
-        return {"dry_run": True, "recipients": len(accounts)}
+        if acc.chat_id is not None
+    }
 
-    tg_app = getattr(request.app.state, "telegram_app", None)
-    if tg_app is None:
-        raise HTTPException(status_code=503, detail="Telegram bot is not running in this process. Ensure TELEGRAM_BOT_TOKEN is configured.")
+    for bk in target_keys:
+        if bk == "default":
+            for chat_id in active_accounts.values():
+                pair = (bk, int(chat_id))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    deliveries.append(pair)
+        else:
+            conv_uids = set(db.scalars(select(Conversation.user_id).where(Conversation.bot_key == bk)).all())
+            pref_uids = set(
+                db.scalars(
+                    select(UserPreference.user_id).where(
+                        UserPreference.character_id.is_(None),
+                        UserPreference.pref_key == f"bot:{bk}:last_seen",
+                    )
+                ).all()
+            )
+            for uid in conv_uids | pref_uids:
+                chat_id = active_accounts.get(uid)
+                if chat_id is not None:
+                    pair = (bk, int(chat_id))
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        deliveries.append(pair)
+
+    if dry_run:
+        return {"dry_run": True, "bot_key": raw_bot, "recipients": len(deliveries)}
+
+    if not tg_apps:
+        raise HTTPException(
+            status_code=503,
+            detail="No Telegram bots are running in this process. Configure ALINA_BOT_TOKEN / RYAN_BOT_TOKEN.",
+        )
 
     sent = 0
     failed = 0
-    for acc in accounts:
+    for bk, chat_id in deliveries:
+        tg_app = tg_apps.get(bk)
+        if tg_app is None:
+            failed += 1
+            continue
         try:
-            await tg_app.bot.send_message(chat_id=acc.chat_id, text=text)
+            await tg_app.bot.send_message(chat_id=chat_id, text=text)
             sent += 1
         except Exception:
             failed += 1
@@ -1097,38 +1336,11 @@ async def admin_telegram_broadcast(
         action="telegram.broadcast_sent",
         actor_id=admin.id,
         target_type="telegram",
-        target_id="all_active",
-        details={"sent": sent, "failed": failed, "length": len(text)},
+        target_id=raw_bot,
+        details={"bot_key": raw_bot, "sent": sent, "failed": failed, "length": len(text)},
     )
     db.commit()
-    return {"dry_run": False, "recipients": len(accounts), "sent": sent, "failed": failed}
-
-
-@router.get("/brand/assets")
-def admin_list_brand_assets(
-    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
-) -> dict[str, Any]:
-    """Return real files present inside app/static/brand/ with sizes and public static URLs."""
-    brand_dir = Path(__file__).resolve().parent.parent / "static" / "brand"
-    if not brand_dir.exists():
-        return {"items": []}
-
-    items: list[dict[str, Any]] = []
-    for f in sorted(brand_dir.iterdir()):
-        if not f.is_file():
-            continue
-        ext = f.suffix.lower().lstrip(".")
-        if ext not in {"svg", "png", "webp", "md"}:
-            continue
-        items.append(
-            {
-                "name": f.name,
-                "url": f"/static/brand/{f.name}",
-                "format": ext.upper(),
-                "size_bytes": f.stat().st_size,
-            }
-        )
-    return {"items": items}
+    return {"dry_run": False, "bot_key": raw_bot, "recipients": len(deliveries), "sent": sent, "failed": failed}
 
 
 @router.post("/users/{user_id}/reset-quota")
@@ -1246,21 +1458,26 @@ def admin_export_audit_csv(
     )
 
 
-@router.post("/telegram/status")
-async def admin_telegram_status(
-    request: Request,
-    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
-) -> dict[str, Any]:
-    """Read-only probe of Telegram Bot API getMe & getWebhookInfo (never leaks bot token)."""
+async def _probe_telegram_bot(bot_key: str) -> dict[str, Any]:
+    """Read-only probe of Telegram Bot API getMe & getWebhookInfo for a single bot (never leaks token)."""
     import httpx
 
-    _, session = auth
-    verify_csrf(request, session)
     settings = get_settings()
-    if not settings.telegram_bot_token:
-        return {"ok": False, "configured": False, "error": "TELEGRAM_BOT_TOKEN is not configured."}
+    key = normalize_bot_key(bot_key)
+    token = settings.bot_token_for(key)
+    spec = BOT_SPECS.get(key, BOT_SPECS["default"])
+    if not token:
+        return {
+            "bot_key": key,
+            "display_name": spec["display_name"],
+            "ok": False,
+            "configured": False,
+            "mode": settings.effective_telegram_mode,
+            "expected_webhook_url": settings.webhook_full_url_for(key),
+            "error": f"Bot token for {spec['display_name']} is not configured.",
+        }
 
-    base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    base = f"https://api.telegram.org/bot{token}"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             me_resp = await client.get(f"{base}/getMe")
@@ -1270,14 +1487,380 @@ async def admin_telegram_status(
         me_res = me_json.get("result") or {}
         wh_res = wh_json.get("result") or {}
         return {
+            "bot_key": key,
+            "display_name": spec["display_name"],
             "ok": bool(me_json.get("ok")),
             "configured": True,
             "mode": settings.effective_telegram_mode,
-            "username": me_res.get("username") or "",
+            "username": me_res.get("username") or settings.bot_username_for(key),
             "first_name": me_res.get("first_name") or "",
             "webhook_url": wh_res.get("url") or "",
+            "expected_webhook_url": settings.webhook_full_url_for(key),
             "pending_updates": int(wh_res.get("pending_update_count") or 0),
             "last_error_message": str(wh_res.get("last_error_message") or "")[:200],
+            "error": "" if me_json.get("ok") else str(me_json.get("description") or "Telegram rejected token")[:120],
         }
     except Exception as exc:
-        return {"ok": False, "configured": True, "error": f"Telegram API check failed: {type(exc).__name__}"}
+        return {
+            "bot_key": key,
+            "display_name": spec["display_name"],
+            "ok": False,
+            "configured": True,
+            "mode": settings.effective_telegram_mode,
+            "expected_webhook_url": settings.webhook_full_url_for(key),
+            "error": f"Telegram API check failed: {type(exc).__name__}",
+        }
+
+
+@router.post("/telegram/status")
+async def admin_telegram_status(
+    request: Request,
+    bot_key: str | None = Query(default=None),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Probe Telegram Bot API getMe & getWebhookInfo for Alina, Ryan, or legacy bot (never leaks tokens)."""
+    _, session = auth
+    verify_csrf(request, session)
+    settings = get_settings()
+    if bot_key:
+        return await _probe_telegram_bot(bot_key)
+
+    configured_keys = settings.configured_bot_keys()
+    if configured_keys == ["default"] or not configured_keys:
+        return await _probe_telegram_bot("default")
+
+    results = []
+    for k in DUAL_BOT_KEYS:
+        results.append(await _probe_telegram_bot(k))
+    any_ok = any(r.get("ok") for r in results)
+    return {
+        "ok": any_ok,
+        "configured": any(r.get("configured") for r in results),
+        "mode": settings.effective_telegram_mode,
+        "bots": results,
+    }
+
+
+@router.get("/bots")
+async def admin_list_bots(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return status, webhook metadata, statistics, and independent configuration for Alina & Ryan bots."""
+    settings = get_settings()
+    tg_apps = getattr(request.app.state, "telegram_apps", None) or {}
+    _, installed, _ = await ai_engine.list_installed_models(use_cache=True)
+    model_options = list(dict.fromkeys([ai_engine.primary_model, ai_engine.fallback_model, *installed, *(m["tag"] for m in RECOMMENDED_MODELS)]))
+
+    bots: list[dict[str, Any]] = []
+    for key in DUAL_BOT_KEYS:
+        spec = BOT_SPECS[key]
+        cfg = get_bot_runtime_config(db, key)
+        stats = get_bot_stats(db, key)
+        bots.append(
+            {
+                "bot_key": key,
+                "display_name": spec["display_name"],
+                "gender": spec["gender"],
+                "peer_name": spec["peer_name"],
+                "short_description": spec["short_description"],
+                "token_configured": bool(settings.bot_token_for(key)),
+                "configured_username": settings.bot_username_for(key),
+                "mode": settings.effective_telegram_mode,
+                "webhook_path": settings.webhook_path_for(key),
+                "expected_webhook_url": settings.webhook_full_url_for(key),
+                "webhook_secret_configured": bool(settings.webhook_secret_for(key)),
+                "running_in_app": key in tg_apps,
+                "stats": stats,
+                "config": cfg,
+            }
+        )
+
+    return {
+        "telegram_mode": settings.effective_telegram_mode,
+        "legacy_bot_configured": bool(settings.telegram_bot_token.strip()),
+        "available_models": [m for m in model_options if m],
+        "bots": bots,
+    }
+
+
+@router.post("/bots/{bot_key}/check")
+async def admin_check_single_bot(
+    bot_key: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+) -> dict[str, Any]:
+    """Live Telegram API probe for a specific bot (Alina, Ryan, or default)."""
+    _, session = auth
+    verify_csrf(request, session)
+    key = bot_key.strip().lower()
+    if key not in ALL_BOT_KEYS:
+        raise HTTPException(status_code=404, detail="Unknown bot key.")
+    return await _probe_telegram_bot(key)
+
+
+@router.patch("/bots/{bot_key}/config")
+async def admin_update_bot_config(
+    bot_key: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Update independent runtime configuration for Alina or Ryan bot (audited)."""
+    admin, session = auth
+    verify_csrf(request, session)
+    key = bot_key.strip().lower()
+    if key not in ALL_BOT_KEYS:
+        raise HTTPException(status_code=404, detail="Unknown bot key.")
+
+    body = await request.json()
+    try:
+        saved = save_bot_runtime_config(db, key, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action="bot.config_updated",
+        actor_id=admin.id,
+        target_type="telegram_bot",
+        target_id=key,
+        details={
+            "enabled": saved.get("enabled"),
+            "allow_character_switching": saved.get("allow_character_switching"),
+            "model_override": saved.get("model_override"),
+            "response_mode": saved.get("response_mode"),
+            "default_dynamic": saved.get("default_dynamic"),
+        },
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"bot_key": key, "config": saved}
+
+
+@router.patch("/users/{user_id}/preferences")
+async def admin_update_user_preferences(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Update per-user language, response mode, communication style, or auto-memory toggle (audited)."""
+    admin, session = auth
+    verify_csrf(request, session)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    body = await request.json()
+    changes: dict[str, Any] = {}
+    if "preferred_language" in body:
+        lang = str(body["preferred_language"]).strip()
+        if lang not in {"auto", "en", "ur", "roman_ur"}:
+            raise HTTPException(status_code=400, detail="Invalid language preference.")
+        user.preferred_language = lang
+        changes["preferred_language"] = lang
+    if "response_mode" in body:
+        mode = str(body["response_mode"]).strip()
+        if mode not in {"short", "normal", "detailed"}:
+            raise HTTPException(status_code=400, detail="Invalid response mode.")
+        user.response_mode = mode
+        changes["response_mode"] = mode
+    if "communication_style" in body and hasattr(user, "communication_style"):
+        style = str(body["communication_style"]).strip()
+        if style not in {"friendly", "playful", "calm", "concise"}:
+            raise HTTPException(status_code=400, detail="Invalid communication style.")
+        user.communication_style = style
+        changes["communication_style"] = style
+    if "memory_enabled" in body:
+        mem_enabled = bool(body["memory_enabled"])
+        user.memory_enabled = mem_enabled
+        changes["memory_enabled"] = mem_enabled
+
+    if not changes:
+        raise HTTPException(status_code=400, detail="No valid preference fields provided.")
+
+    write_audit_log(
+        db,
+        action="user.preferences_updated",
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user.id,
+        details=changes,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {
+        "user_id": user.id,
+        "preferred_language": user.preferred_language,
+        "response_mode": user.response_mode,
+        "communication_style": getattr(user, "communication_style", "friendly"),
+        "memory_enabled": bool(user.memory_enabled),
+    }
+
+
+@router.post("/characters/{character_id}/preview-prompt")
+async def admin_preview_character_prompt(
+    character_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inspect the exact assembled dynamic prompt, matched 1-shot example, and token budget for a character."""
+    from app.security.sanitize import safe_truncate
+    from app.services.language import detect_language
+    from app.services.prompt_manager import build_character_prompt
+
+    admin, session = auth
+    verify_csrf(request, session)
+    char = get_character_by_id(db, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found.")
+
+    body = await request.json()
+    message = safe_truncate(str(body.get("message", "Hello")).strip() or "Hello", 600)
+    response_mode = str(body.get("response_mode", "normal")).strip()
+    if response_mode not in {"short", "normal", "detailed"}:
+        response_mode = "normal"
+    preferred_lang = str(body.get("preferred_language", "auto")).strip()
+    if preferred_lang not in {"auto", "en", "ur", "roman_ur"}:
+        preferred_lang = "auto"
+    dynamic_mode = normalize_dynamic_mode(body.get("dynamic_mode"), fallback=getattr(char, "default_dynamic", "romantic"))
+
+    dummy_user = User(
+        display_name=admin.username,
+        preferred_nickname=admin.username,
+        preferred_language=preferred_lang,
+        response_mode=response_mode,
+        default_relationship_mode=dynamic_mode,
+        memory_enabled=False,
+    )
+    detected_lang = detect_language(message, preferred=preferred_lang)
+    assembled = build_character_prompt(
+        character=char,
+        user=dummy_user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message=message,
+        detected_language=detected_lang,
+        dynamic_mode_override=dynamic_mode,
+    )
+    return {
+        "character": char.name,
+        "slug": char.slug,
+        "detected_language": detected_lang,
+        "dynamic_mode": dynamic_mode,
+        "intent_hint": assembled.intent_hint,
+        "estimated_tokens": assembled.estimated_tokens,
+        "system_prompt": assembled.system_prompt,
+        "messages": assembled.messages,
+    }
+
+
+@router.post("/ai/compare-characters")
+async def admin_compare_characters(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run one prompt sequentially across 2-4 selected characters on the live local Ollama model for voice comparison."""
+    from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+    from app.services.character_service import get_character_gender
+    from app.services.conversation_service import _mode_max_tokens
+    from app.services.language import detect_language
+    from app.services.prompt_manager import build_character_prompt
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    message = safe_truncate(str(body.get("message", "")).strip(), 400)
+    if not message:
+        raise HTTPException(status_code=400, detail="Enter a prompt to compare character voices.")
+
+    if detect_prompt_exfiltration(message):
+        raise HTTPException(status_code=400, detail="Blocked by prompt-exfiltration shield.")
+    unsafe = detect_unsafe_request(message)
+    if unsafe:
+        raise HTTPException(status_code=400, detail=f"Blocked by safety guardrail ({unsafe}).")
+
+    response_mode = str(body.get("response_mode", "short")).strip()
+    if response_mode not in {"short", "normal", "detailed"}:
+        response_mode = "short"
+    dynamic_mode = normalize_dynamic_mode(body.get("dynamic_mode"), fallback="romantic")
+
+    group = str(body.get("group", "")).strip().lower()
+    raw_ids = body.get("character_ids") or []
+    targets: list[Character] = []
+
+    if group in {"female", "male"}:
+        targets = list_characters(db, enabled_only=True, gender=group)[:4]
+    elif group == "top4":
+        targets = list_characters(db, enabled_only=True)[:4]
+    elif isinstance(raw_ids, list) and raw_ids:
+        seen: set[str] = set()
+        for item in raw_ids[:4]:
+            key = str(item).strip()
+            if not key or key in seen:
+                continue
+            found = get_character_by_id(db, key) or db.scalar(select(Character).where(Character.slug == key.lower()))
+            if found and found.id not in seen:
+                targets.append(found)
+                seen.add(found.id)
+    if not targets:
+        targets = list_characters(db, enabled_only=True)[:4]
+    if not targets:
+        raise HTTPException(status_code=404, detail="No characters available to compare.")
+
+    dummy_user = User(
+        display_name=admin.username,
+        preferred_nickname=admin.username,
+        preferred_language="auto",
+        response_mode=response_mode,
+        default_relationship_mode=dynamic_mode,
+        memory_enabled=False,
+    )
+    detected_lang = detect_language(message, preferred="auto")
+    max_tok = _mode_max_tokens(response_mode, ai_engine.max_tokens)
+
+    # Run sequentially to respect 1-OCPU ARM64 concurrency and avoid queue contention
+    results: list[dict[str, Any]] = []
+    for char in targets:
+        assembled = build_character_prompt(
+            character=char,
+            user=dummy_user,
+            memories=[],
+            summary=None,
+            recent_messages=[],
+            user_message=message,
+            detected_language=detected_lang,
+            dynamic_mode_override=dynamic_mode,
+        )
+        res = await ai_engine.generate_chat(assembled.messages, max_tokens_override=max_tok)
+        results.append(
+            {
+                "id": char.id,
+                "slug": char.slug,
+                "name": char.name,
+                "gender": get_character_gender(char.slug, getattr(char, "gender", None)),
+                "tagline": char.tagline,
+                "avatar_url": char.avatar_url,
+                "ok": res.ok,
+                "reply": res.content if res.ok else (res.error_message or "Inference failed"),
+                "latency_ms": res.latency_ms,
+                "model_used": res.model_used,
+                "estimated_tokens": assembled.estimated_tokens,
+                "intent_hint": assembled.intent_hint,
+                "detected_language": detected_lang,
+                "dynamic_mode": dynamic_mode,
+                "error_code": res.error_code,
+            }
+        )
+    return {
+        "message": message,
+        "detected_language": detected_lang,
+        "response_mode": response_mode,
+        "dynamic_mode": dynamic_mode,
+        "results": results,
+    }

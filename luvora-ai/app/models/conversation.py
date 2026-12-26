@@ -25,7 +25,7 @@ from app.models.base import utcnow
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
-        UniqueConstraint("user_id", "character_id", name="uq_conversation_user_character"),
+        UniqueConstraint("user_id", "character_id", "bot_key", name="uq_conversation_user_char_bot"),
         Index("ix_conversations_user_updated", "user_id", "updated_at"),
     )
 
@@ -36,9 +36,15 @@ class Conversation(Base):
     character_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("characters.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    bot_key: Mapped[str] = mapped_column(String(32), default="default", index=True)  # alina | ryan | default
     channel: Mapped[str] = mapped_column(String(24), default="telegram")  # telegram | whatsapp (future)
     message_count: Mapped[int] = mapped_column(Integer, default=0)
     detected_language: Mapped[str] = mapped_column(String(16), default="en")
+    dynamic_mode: Mapped[str] = mapped_column(String(24), default="romantic")  # romantic | friendly | playful | deep
+    affection_score: Mapped[int] = mapped_column(Integer, default=20)  # 0..100 relationship warmth meter
+    affection_stage: Mapped[str] = mapped_column(String(32), default="Spark")
+    current_mood: Mapped[str] = mapped_column(String(32), default="warm")
+    custom_backstory: Mapped[str] = mapped_column(Text, default="")
     is_flagged: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     flag_reason: Mapped[str] = mapped_column(String(255), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -70,6 +76,7 @@ class Message(Base):
     character_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("characters.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    bot_key: Mapped[str] = mapped_column(String(32), default="default", index=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False)  # user | assistant | system
     content: Mapped[str] = mapped_column(Text, nullable=False)
     language: Mapped[str] = mapped_column(String(16), default="en")
@@ -95,6 +102,8 @@ class MemoryRecord(Base):
     character_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("characters.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    bot_key: Mapped[str] = mapped_column(String(32), default="default", index=True)
+    namespace: Mapped[str] = mapped_column(String(128), default="", index=True)
     category: Mapped[str] = mapped_column(
         String(32), default="preference"
     )  # nickname | language | style | topic | interest | character_pref

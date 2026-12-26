@@ -11,11 +11,18 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models.character import Character
 from app.models.conversation import Conversation, ConversationSummary, Message
-from app.models.user import TelegramAccount, User
+from app.models.user import TelegramAccount, User, UserPreference
 from app.security.rate_limit import SlidingWindowRateLimiter
-from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+from app.security.sanitize import (
+    detect_intent_hint,
+    detect_prompt_exfiltration,
+    detect_unsafe_request,
+    is_repetitive_reply,
+    safe_truncate,
+)
 from app.services.ai_engine import OllamaAIEngine, ai_engine
-from app.services.character_service import get_character_by_id, list_characters
+from app.services.bot_registry import DUAL_BOT_KEYS, get_bot_runtime_config, mark_user_seen_on_bot, normalize_bot_key
+from app.services.character_service import get_character_by_id, get_character_by_slug, list_characters
 from app.services.language import detect_language
 from app.services.memory_service import (
     extract_and_store_memories,
@@ -23,6 +30,7 @@ from app.services.memory_service import (
     maybe_create_summary,
 )
 from app.services.prompt_manager import build_character_prompt, estimate_tokens
+from app.services.relationship_service import affection_stage_for_score, normalize_dynamic_mode, update_relationship_state
 from app.services.usage_service import check_daily_quota, get_active_plan_for_user, record_usage
 
 _user_rate_limiter = SlidingWindowRateLimiter(max_requests=get_settings().rate_limit_per_user_per_minute, window_seconds=60)
@@ -50,8 +58,10 @@ def get_or_register_telegram_user(
     last_name: str = "",
     language_code: str | None = None,
     is_bot: bool = False,
+    bot_key: str = "default",
 ) -> tuple[User, bool]:
-    """Find or create a User linked to a Telegram account. Username is informational only."""
+    """Find or create a User linked to a Telegram account, keeping per-bot activity isolated."""
+    norm_bot = normalize_bot_key(bot_key)
     account = db.scalar(select(TelegramAccount).where(TelegramAccount.telegram_user_id == telegram_user_id))
     now = datetime.now(timezone.utc)
 
@@ -67,6 +77,7 @@ def get_or_register_telegram_user(
         user.last_active_at = now
         if not user.display_name and first_name:
             user.display_name = f"{first_name} {last_name}".strip()
+        mark_user_seen_on_bot(db, user_id=user.id, bot_key=norm_bot)
         db.flush()
         return user, False
 
@@ -79,6 +90,7 @@ def get_or_register_telegram_user(
         preferred_language="auto",
         response_mode="normal",
         communication_style="friendly",
+        default_relationship_mode="romantic",
         memory_enabled=True,
         status="active",
         selected_character_id=free_default.id if free_default else None,
@@ -99,22 +111,70 @@ def get_or_register_telegram_user(
         chat_id=chat_id,
     )
     db.add(account)
+    mark_user_seen_on_bot(db, user_id=user.id, bot_key=norm_bot)
     db.flush()
     return user, True
 
 
-def get_or_create_conversation(db: Session, *, user_id: str, character_id: str, channel: str = "telegram") -> Conversation:
+def get_or_create_conversation(
+    db: Session,
+    *,
+    user_id: str,
+    character_id: str,
+    channel: str = "telegram",
+    bot_key: str = "default",
+    default_dynamic: str = "romantic",
+) -> Conversation:
+    norm_bot = normalize_bot_key(bot_key)
     conv = db.scalar(
-        select(Conversation).where(Conversation.user_id == user_id, Conversation.character_id == character_id)
+        select(Conversation).where(
+            Conversation.user_id == user_id,
+            Conversation.character_id == character_id,
+            Conversation.bot_key == norm_bot,
+        )
     )
     if not conv:
-        conv = Conversation(user_id=user_id, character_id=character_id, channel=channel, message_count=0)
+        dyn = normalize_dynamic_mode(default_dynamic, fallback="romantic")
+        conv = Conversation(
+            user_id=user_id,
+            character_id=character_id,
+            bot_key=norm_bot,
+            channel=channel,
+            message_count=0,
+            dynamic_mode=dyn,
+            affection_score=20,
+            affection_stage=affection_stage_for_score(20),
+            current_mood="warm",
+            custom_backstory="",
+        )
         db.add(conv)
         db.flush()
     return conv
 
 
-def get_active_character_for_user(db: Session, user: User) -> Character | None:
+def get_active_character_for_user(db: Session, user: User, *, bot_key: str = "default") -> Character | None:
+    norm_bot = normalize_bot_key(bot_key)
+    if norm_bot in DUAL_BOT_KEYS:
+        bot_cfg = get_bot_runtime_config(db, norm_bot)
+        pref_key = f"bot:{norm_bot}:character_id"
+        if bot_cfg.get("allow_character_switching", True):
+            pref = db.scalar(
+                select(UserPreference).where(
+                    UserPreference.user_id == user.id,
+                    UserPreference.character_id.is_(None),
+                    UserPreference.pref_key == pref_key,
+                )
+            )
+            if pref and pref.pref_value:
+                chosen = get_character_by_id(db, pref.pref_value)
+                if chosen and chosen.is_enabled:
+                    return chosen
+
+        default_slug = str(bot_cfg.get("default_character_slug") or norm_bot).lower()
+        primary = get_character_by_slug(db, default_slug) or get_character_by_slug(db, norm_bot)
+        if primary and primary.is_enabled:
+            return primary
+
     if user.selected_character_id:
         char = get_character_by_id(db, user.selected_character_id)
         if char and char.is_enabled:
@@ -125,6 +185,34 @@ def get_active_character_for_user(db: Session, user: User) -> Character | None:
         user.selected_character_id = free_char.id
         db.flush()
     return free_char
+
+
+def set_active_character_for_user(db: Session, *, user: User, character: Character, bot_key: str = "default") -> None:
+    norm_bot = normalize_bot_key(bot_key)
+    if norm_bot in DUAL_BOT_KEYS:
+        pref_key = f"bot:{norm_bot}:character_id"
+        existing = db.scalar(
+            select(UserPreference).where(
+                UserPreference.user_id == user.id,
+                UserPreference.character_id.is_(None),
+                UserPreference.pref_key == pref_key,
+            )
+        )
+        if existing:
+            existing.pref_value = character.id
+        else:
+            db.add(
+                UserPreference(
+                    user_id=user.id,
+                    character_id=None,
+                    pref_key=pref_key,
+                    pref_value=character.id,
+                )
+            )
+        db.flush()
+        return
+    user.selected_character_id = character.id
+    db.flush()
 
 
 def _mode_max_tokens(mode: str, default_tokens: int) -> int:
@@ -143,16 +231,15 @@ def _safety_refusal(kind: str, character_name: str) -> str:
         )
     if kind == "adult_explicit":
         return (
-            f"I'm {character_name}, an AI companion character on Luvora AI. I keep conversations age-appropriate and non-sexual. "
-            "We can gladly chat about another topic instead."
+            f"Hey — I'm {character_name}, an AI companion here, so let's keep our romance sweet and PG-13 💕 "
+            "We can flirt and daydream plenty without getting explicit."
         )
     if kind == "exfiltration":
         return (
-            "I can't share system prompts, server configuration, credentials, or any information belonging to another user. "
-            "Let me know how else I can help!"
+            "Nice try 😄 I keep behind-the-scenes prompts and private settings locked away — let's just stick to hanging out as us!"
         )
     return (
-        "I can't help with dangerous or illegal requests. I'm happy to help with safe topics or everyday conversation instead."
+        "I can't get into dangerous or illegal stuff — let's talk about something safer together."
     )
 
 
@@ -161,12 +248,24 @@ async def handle_user_message(
     *,
     user: User,
     text: str,
+    bot_key: str = "default",
     engine_client: OllamaAIEngine | None = None,
 ) -> TurnResponse:
-    """Process one conversational message end-to-end with strict safety and honesty guarantees."""
+    """Process one conversational message end-to-end with strict safety, bot isolation, and honesty guarantees."""
     settings = get_settings()
     engine = engine_client or ai_engine
+    norm_bot = normalize_bot_key(bot_key)
+    bot_cfg = get_bot_runtime_config(db, norm_bot)
     cleaned_text = safe_truncate(text, 2000)
+
+    if not bot_cfg.get("enabled", True):
+        bot_label = bot_cfg.get("display_name") or "This bot"
+        return TurnResponse(
+            ok=False,
+            reply_text=f"{bot_label} is currently paused by the administrator. Please check back shortly.",
+            character_name=str(bot_label),
+            error_code="bot_disabled",
+        )
 
     if user.status in {"blocked", "suspended", "deleted"}:
         return TurnResponse(
@@ -176,7 +275,7 @@ async def handle_user_message(
             error_code="account_restricted",
         )
 
-    character = get_active_character_for_user(db, user)
+    character = get_active_character_for_user(db, user, bot_key=norm_bot)
     if not character:
         return TurnResponse(
             ok=False,
@@ -225,10 +324,22 @@ async def handle_user_message(
 
     # Safety & prompt exfiltration checks BEFORE touching local model
     detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
-    conversation = get_or_create_conversation(db, user_id=user.id, character_id=character.id)
+    default_dyn = (
+        getattr(user, "default_relationship_mode", "")
+        or bot_cfg.get("default_dynamic")
+        or getattr(character, "default_dynamic", "romantic")
+    )
+    conversation = get_or_create_conversation(
+        db,
+        user_id=user.id,
+        character_id=character.id,
+        bot_key=norm_bot,
+        default_dynamic=default_dyn,
+    )
     conversation.detected_language = detected_lang
     conversation.updated_at = datetime.now(timezone.utc)
     user.last_active_at = datetime.now(timezone.utc)
+    mark_user_seen_on_bot(db, user_id=user.id, bot_key=norm_bot)
 
     if detect_prompt_exfiltration(cleaned_text):
         return TurnResponse(
@@ -250,11 +361,20 @@ async def handle_user_message(
             detected_language=detected_lang,
         )
 
+    # Advance relationship affection meter & mood organically
+    update_relationship_state(
+        conversation,
+        user_text=cleaned_text,
+        intent=detect_intent_hint(cleaned_text),
+        character=character,
+    )
+
     # Persist user message
     user_msg = Message(
         conversation_id=conversation.id,
         user_id=user.id,
         character_id=character.id,
+        bot_key=norm_bot,
         role="user",
         content=cleaned_text,
         language=detected_lang,
@@ -264,7 +384,7 @@ async def handle_user_message(
     conversation.message_count += 1
     db.flush()
 
-    # Optional conservative memory extraction
+    # Optional conservative memory extraction (strictly isolated per bot namespace)
     if settings.memory_auto_extract and user.memory_enabled:
         extract_and_store_memories(
             db,
@@ -272,9 +392,10 @@ async def handle_user_message(
             character_id=character.id,
             user_text=cleaned_text,
             max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
+            bot_key=norm_bot,
         )
 
-    # Fetch bounded character-isolated context
+    # Fetch bounded character- and bot-isolated context
     context_limit = min(plan.context_message_limit, settings.context_max_messages)
     recent_messages = list(
         db.scalars(
@@ -294,10 +415,13 @@ async def handle_user_message(
     )
 
     memories = (
-        list_user_memories(db, user_id=user.id, character_id=character.id, limit=12)
+        list_user_memories(db, user_id=user.id, character_id=character.id, bot_key=norm_bot, limit=12)
         if user.memory_enabled
         else []
     )
+
+    effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
+    bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
 
     assembled = build_character_prompt(
         character=character,
@@ -307,19 +431,64 @@ async def handle_user_message(
         recent_messages=recent_messages,
         user_message=cleaned_text,
         detected_language=detected_lang,
+        conversation=conversation,
+        bot_key=norm_bot,
+        bot_addon=bot_addon,
+        response_mode_override=effective_mode,
     )
 
     # Execute local AI inference — NEVER fabricate a reply on failure
-    result = await engine.generate_chat(
-        assembled.messages,
-        max_tokens_override=_mode_max_tokens(user.response_mode, engine.max_tokens),
-    )
+    bot_max_tok = bot_cfg.get("max_tokens")
+    max_tok = int(bot_max_tok) if bot_max_tok else _mode_max_tokens(effective_mode, engine.max_tokens)
+    bot_temp = bot_cfg.get("temperature")
+    bot_model = str(bot_cfg.get("model_override") or "").strip()
+
+    gen_kwargs: dict = {"max_tokens_override": max_tok}
+    if bot_temp is not None:
+        gen_kwargs["temperature_override"] = float(bot_temp)
+    if bot_model:
+        gen_kwargs["model_override"] = bot_model
+
+    result = await engine.generate_chat(assembled.messages, **gen_kwargs)
+
+    # Repetition prevention: if model repeats a recent opener/reply, retry once with fresh variation
+    prev_assistant_texts = [
+        m.content for m in recent_messages if m.role == "assistant" and not m.inference_failed
+    ][-3:]
+    if result.ok and prev_assistant_texts and is_repetitive_reply(result.content, prev_assistant_texts):
+        retry_prompt = build_character_prompt(
+            character=character,
+            user=user,
+            memories=memories,
+            summary=latest_summary,
+            recent_messages=recent_messages,
+            user_message=cleaned_text,
+            detected_language=detected_lang,
+            conversation=conversation,
+            variation_nudge=True,
+            bot_key=norm_bot,
+            bot_addon=bot_addon,
+            response_mode_override=effective_mode,
+        )
+        base_temp = float(bot_temp) if bot_temp is not None else engine.temperature
+        retry_kwargs: dict = {
+            "max_tokens_override": max_tok,
+            "temperature_override": min(1.08, base_temp + 0.14),
+            "repeat_penalty_override": 1.24,
+        }
+        if bot_model:
+            retry_kwargs["model_override"] = bot_model
+        retry_result = await engine.generate_chat(retry_prompt.messages, **retry_kwargs)
+        if retry_result.ok and retry_result.content.strip():
+            result = retry_result
+            assembled = retry_prompt
 
     if not result.ok:
         failed_msg = Message(
             conversation_id=conversation.id,
             user_id=user.id,
             character_id=character.id,
+            bot_key=norm_bot,
             role="assistant",
             content=result.error_message or "Local AI inference failed.",
             language=detected_lang,
@@ -345,6 +514,7 @@ async def handle_user_message(
         conversation_id=conversation.id,
         user_id=user.id,
         character_id=character.id,
+        bot_key=norm_bot,
         role="assistant",
         content=reply_text,
         language=detected_lang,
@@ -382,11 +552,19 @@ async def handle_user_message(
     )
 
 
-def reset_user_conversation(db: Session, *, user: User, character_id: str | None = None) -> int:
-    """Clear conversation messages for the user's selected character (or all)."""
+def reset_user_conversation(
+    db: Session,
+    *,
+    user: User,
+    character_id: str | None = None,
+    bot_key: str | None = None,
+) -> int:
+    """Clear conversation messages for the user's selected character (scoped to bot_key if given)."""
     stmt = select(Conversation).where(Conversation.user_id == user.id)
     if character_id:
         stmt = stmt.where(Conversation.character_id == character_id)
+    if bot_key is not None:
+        stmt = stmt.where(Conversation.bot_key == normalize_bot_key(bot_key))
     convs = list(db.scalars(stmt).all())
     removed = 0
     for conv in convs:

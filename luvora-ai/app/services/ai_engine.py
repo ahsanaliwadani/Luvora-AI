@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +18,67 @@ from app.config import Settings, get_settings
 from app.security.sanitize import redact_secrets, sanitize_model_output
 
 logger = logging.getLogger(__name__)
+
+_MODEL_TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,120}$")
+
+RECOMMENDED_MODELS: list[dict[str, Any]] = [
+    {
+        "tag": "qwen2.5:0.5b-instruct-q4_K_M",
+        "label": "Qwen 2.5 · 0.5B Instruct",
+        "ram": "~0.45 GB",
+        "speed": "Hyper-Fast",
+        "strength": "Fastest 1-OCPU reply speed · snappy casual chats",
+    },
+    {
+        "tag": "llama3.2:1b-instruct-q4_K_M",
+        "label": "Llama 3.2 · 1B Instruct",
+        "ram": "~0.85 GB",
+        "speed": "Ultra-Fast",
+        "strength": "Very warm, natural girlfriend/boyfriend texting rhythm",
+    },
+    {
+        "tag": "smollm2:1.7b",
+        "label": "SmolLM2 · 1.7B",
+        "ram": "~1.20 GB",
+        "speed": "Fast",
+        "strength": "Playful expressive tone with minimal assistant stiffness",
+    },
+    {
+        "tag": "qwen2.5:1.5b-instruct-q4_K_M",
+        "label": "Qwen 2.5 · 1.5B Instruct",
+        "ram": "~1.15 GB",
+        "speed": "Fast + Smart",
+        "strength": "Best overall EN / Urdu / Roman Urdu speed-to-warmth balance",
+    },
+    {
+        "tag": "gemma2:2b-instruct-q4_K_M",
+        "label": "Gemma 2 · 2B Instruct",
+        "ram": "~1.70 GB",
+        "speed": "Balanced",
+        "strength": "Descriptive cozy storytelling & witty banter",
+    },
+    {
+        "tag": "llama3.2:3b-instruct-q4_K_M",
+        "label": "Llama 3.2 · 3B Instruct",
+        "ram": "~2.10 GB",
+        "speed": "Rich RP",
+        "strength": "Deep emotional nuance, flirting & high personality consistency",
+    },
+    {
+        "tag": "qwen2.5:3b-instruct-q4_K_M",
+        "label": "Qwen 2.5 · 3B Instruct",
+        "ram": "~2.10 GB",
+        "speed": "Deep Multilingual",
+        "strength": "Best multilingual Urdu & Roman Urdu warmth on 6 GB RAM",
+    },
+]
+
+
+def validate_model_tag(model_name: str) -> str:
+    cleaned = (model_name or "").strip()
+    if not cleaned or ".." in cleaned or not _MODEL_TAG_RE.match(cleaned):
+        raise ValueError("Invalid Ollama model tag. Use characters like llama3.2:1b-instruct-q4_K_M.")
+    return cleaned
 
 
 @dataclass
@@ -68,6 +131,18 @@ class OllamaAIEngine:
         self.num_ctx = self.settings.ollama_num_ctx
         self.concurrency_limit = self.settings.ollama_concurrency_limit
         self.queue_max_size = self.settings.ollama_queue_max_size
+
+        # Background Ollama model pull tracker
+        self._pull_task: asyncio.Task[None] | None = None
+        self._pull_state: dict[str, Any] = {
+            "active": False,
+            "model": "",
+            "status": "idle",
+            "completed": 0,
+            "total": 0,
+            "percent": 0,
+            "error": None,
+        }
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
@@ -215,17 +290,92 @@ class OllamaAIEngine:
             return self.primary_model
         if self.fallback_model in installed:
             return self.fallback_model
-        # Fallback safely to the smallest installed qwen/llama model if exact configured tag isn't present
-        for candidate in ("qwen2.5:0.5b-instruct-q4_K_M", "qwen2.5:1.5b-instruct-q4_K_M", "qwen2.5:3b-instruct-q4_K_M"):
+        # Fallback safely to any fast installed companion model if exact configured tag isn't present
+        for candidate in (
+            "qwen2.5:1.5b-instruct-q4_K_M",
+            "llama3.2:1b-instruct-q4_K_M",
+            "qwen2.5:0.5b-instruct-q4_K_M",
+            "smollm2:1.7b",
+            "llama3.2:3b-instruct-q4_K_M",
+            "qwen2.5:3b-instruct-q4_K_M",
+            "gemma2:2b-instruct-q4_K_M",
+        ):
             if candidate in installed:
                 return candidate
         return installed[0] if installed else None
+
+    def get_pull_status(self) -> dict[str, Any]:
+        return dict(self._pull_state)
+
+    async def _run_model_pull(self, model_name: str) -> None:
+        self._pull_state = {
+            "active": True,
+            "model": model_name,
+            "status": "starting",
+            "completed": 0,
+            "total": 0,
+            "percent": 0,
+            "error": None,
+        }
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.ollama_host,
+                timeout=httpx.Timeout(900.0, connect=8.0),
+            ) as pull_client:
+                async with pull_client.stream("POST", "/api/pull", json={"name": model_name, "stream": True}) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            evt = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if evt.get("error"):
+                            raise RuntimeError(str(evt["error"]))
+                        total = int(evt.get("total") or 0)
+                        completed = int(evt.get("completed") or 0)
+                        pct = int(round((completed / total) * 100)) if total > 0 else self._pull_state.get("percent", 0)
+                        self._pull_state.update(
+                            {
+                                "status": str(evt.get("status") or "downloading")[:80],
+                                "completed": completed,
+                                "total": total,
+                                "percent": min(100, max(0, pct)),
+                            }
+                        )
+            self._models_cache_ts = 0.0
+            self._pull_state.update({"active": False, "status": "completed", "percent": 100, "error": None})
+            logger.info("Successfully pulled Ollama model '%s'", model_name)
+        except Exception as exc:
+            err = redact_secrets(str(exc))
+            self._pull_state.update({"active": False, "status": "failed", "error": err[:240]})
+            logger.warning("Failed to pull Ollama model '%s': %s", model_name, err)
+
+    def start_model_pull(self, model_name: str) -> dict[str, Any]:
+        cleaned = validate_model_tag(model_name)
+        if self._pull_task and not self._pull_task.done():
+            raise RuntimeError(f"Already pulling '{self._pull_state.get('model')}' — wait for it to finish.")
+        self._pull_state = {
+            "active": True,
+            "model": cleaned,
+            "status": "queued",
+            "completed": 0,
+            "total": 0,
+            "percent": 0,
+            "error": None,
+        }
+        self._pull_task = asyncio.create_task(self._run_model_pull(cleaned))
+        return self.get_pull_status()
 
     async def generate_chat(
         self,
         messages: list[dict[str, str]],
         *,
         max_tokens_override: int | None = None,
+        temperature_override: float | None = None,
+        repeat_penalty_override: float | None = None,
+        model_override: str | None = None,
     ) -> InferenceResult:
         start = time.monotonic()
         self._total_requests += 1
@@ -288,7 +438,10 @@ class OllamaAIEngine:
 
             resources = self.get_system_resources()
             memory_pressure = resources["ram_percent"] >= self.settings.ollama_ram_warn_percent
-            model_name = self._choose_model(installed, memory_pressure)
+            if model_override and model_override in installed and not memory_pressure:
+                model_name = model_override
+            else:
+                model_name = self._choose_model(installed, memory_pressure)
             if not model_name:
                 self._record_failure("model_missing")
                 return InferenceResult(
@@ -307,15 +460,15 @@ class OllamaAIEngine:
                 "stream": False,
                 "keep_alive": keep_alive_val,
                 "options": {
-                    "temperature": self.temperature,
+                    "temperature": temperature_override if temperature_override is not None else self.temperature,
                     "top_p": self.top_p,
-                    "top_k": 30,
-                    "repeat_penalty": 1.12,
+                    "top_k": 36,
+                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.16,
                     "num_batch": 128,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,
                     "num_thread": self._effective_threads(),
-                    "stop": ["\nUser:", "\nAssistant:", "<|im_end|>"],
+                    "stop": ["\nUser:", "\nAssistant:", "\n{{user}}:", "<|im_end|>", "<|eot_id|>", "<|end_of_text|>"],
                 },
             }
 

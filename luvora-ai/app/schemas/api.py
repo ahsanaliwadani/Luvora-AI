@@ -22,10 +22,15 @@ class BootstrapAdminRequest(BaseModel):
 class CharacterCreateRequest(BaseModel):
     slug: str = Field(min_length=2, max_length=48, pattern=r"^[a-z0-9_-]+$")
     name: str = Field(min_length=1, max_length=80)
+    gender: Literal["female", "male", "other"] = "female"
     tagline: str = Field(default="", max_length=140)
     description: str = Field(default="", max_length=1200)
     personality: str = Field(default="", max_length=1500)
     speaking_style: str = Field(default="", max_length=1000)
+    backstory: str = Field(default="", max_length=2000)
+    affection_style: str = Field(default="warm, attentive & playfully teasing", max_length=200)
+    default_dynamic: Literal["romantic", "friendly", "playful", "deep"] = "romantic"
+    mood_tags: str = Field(default="warm, affectionate, teasing, caring", max_length=255)
     interests: str = Field(default="", max_length=500)
     language_preferences: str = Field(default="en,ur,roman_ur", max_length=120)
     system_instructions: str = Field(min_length=10, max_length=4000)
@@ -38,10 +43,15 @@ class CharacterCreateRequest(BaseModel):
 
 class CharacterUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    gender: Literal["female", "male", "other"] | None = None
     tagline: str | None = Field(default=None, max_length=140)
     description: str | None = Field(default=None, max_length=1200)
     personality: str | None = Field(default=None, max_length=1500)
     speaking_style: str | None = Field(default=None, max_length=1000)
+    backstory: str | None = Field(default=None, max_length=2000)
+    affection_style: str | None = Field(default=None, max_length=200)
+    default_dynamic: Literal["romantic", "friendly", "playful", "deep"] | None = None
+    mood_tags: str | None = Field(default=None, max_length=255)
     interests: str | None = Field(default=None, max_length=500)
     language_preferences: str | None = Field(default=None, max_length=120)
     system_instructions: str | None = Field(default=None, min_length=10, max_length=4000)

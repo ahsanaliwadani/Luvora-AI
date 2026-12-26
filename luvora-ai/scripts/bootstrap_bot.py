@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Zero-dependency one-click Telegram bot bootstrapper for Luvora AI.
+"""Zero-dependency Telegram bot bootstrapper for Luvora AI (Alina & Ryan + legacy fallback).
 
-Reads .env (never logs tokens), verifies bot identity via getMe, registers all 14
-required slash commands, sets profile descriptions, enables the persistent '/' menu
-button, and configures webhook (with secret token) or clears it for polling mode.
+Reads .env (never logs tokens), verifies bot identities via getMe, registers slash commands,
+sets bot-specific profile descriptions, enables the persistent '/' menu button, and configures
+per-bot webhooks (with secret token) or clears them for polling mode.
 """
 
 from __future__ import annotations
@@ -16,18 +16,46 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-BOT_SHORT_DESCRIPTION = (
-    "Luvora AI — Self-hosted multi-character AI companion bot. Every character is clearly an AI."
-)
-BOT_DESCRIPTION = (
-    "Welcome to Luvora AI!\n\n"
-    "Chat with distinct fictional AI companion characters (Mia, Alex, Sophia, Ryan, Luna) running privately on a self-hosted local model.\n\n"
-    "Use /menu for interactive buttons, /characters to switch companions, /language for English/Urdu/Roman Urdu, and /privacy to export or delete your data anytime."
-)
+BOT_META = {
+    "alina": {
+        "display_name": "Alina",
+        "webhook_path": "/api/telegram/webhook/alina",
+        "short_description": "Alina on Luvora AI — Friendly, warm, cheerful AI companion (EN / Urdu / Roman Urdu).",
+        "description": (
+            "Hey, I'm Alina on Luvora AI!\n\n"
+            "I'm your warm, cheerful, expressive female AI companion (always transparently AI, never human). "
+            "I remember our own conversations privately and speak English, Urdu, and Roman Urdu.\n\n"
+            "Note: Ryan has his own separate Luvora AI bot with completely independent memory."
+        ),
+    },
+    "ryan": {
+        "display_name": "Ryan",
+        "webhook_path": "/api/telegram/webhook/ryan",
+        "short_description": "Ryan on Luvora AI — Friendly, confident, humorous & supportive AI companion (EN / Urdu / Roman Urdu).",
+        "description": (
+            "Hey, I'm Ryan on Luvora AI.\n\n"
+            "I'm a friendly, confident, humorous, and thoughtful male AI companion (always transparently AI, never human). "
+            "I remember our own conversations privately and chat in English, Urdu, and Roman Urdu.\n\n"
+            "Note: Alina has her own separate Luvora AI bot with completely independent memory."
+        ),
+    },
+    "default": {
+        "display_name": "Luvora AI",
+        "webhook_path": "/api/telegram/webhook",
+        "short_description": "Luvora AI — Self-hosted multi-character AI companion bot. Every character is clearly an AI.",
+        "description": (
+            "Welcome to Luvora AI!\n\n"
+            "Chat with distinct fictional AI companion characters running privately on a self-hosted local model.\n\n"
+            "Use /menu for interactive buttons, /language for English/Urdu/Roman Urdu, and /privacy to export or delete your data anytime."
+        ),
+    },
+}
 
 BOT_COMMANDS = [
     {"command": "menu", "description": "Quick menu"},
-    {"command": "characters", "description": "Pick your companion"},
+    {"command": "characters", "description": "Companion info or switch"},
+    {"command": "vibe", "description": "Relationship vibe"},
+    {"command": "story", "description": "Custom backstory"},
     {"command": "profile", "description": "Your profile & quota"},
     {"command": "memory", "description": "Saved notes"},
     {"command": "settings", "description": "Speed, tone & language"},
@@ -56,6 +84,10 @@ def _load_env(env_path: Path) -> dict[str, str]:
     return values
 
 
+def _env_val(file_env: dict[str, str], key: str, default: str = "") -> str:
+    return (os.environ.get(key) or file_env.get(key, default)).strip()
+
+
 def _tg_call(token: str, method: str, payload: dict | None = None) -> dict:
     url = f"https://api.telegram.org/bot{token}/{method}"
     data = json.dumps(payload or {}).encode("utf-8")
@@ -79,39 +111,31 @@ def _tg_call(token: str, method: str, payload: dict | None = None) -> dict:
     return body
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parent.parent
-    env_file = root / ".env"
-    file_env = _load_env(env_file)
-
-    token = os.environ.get("TELEGRAM_BOT_TOKEN") or file_env.get("TELEGRAM_BOT_TOKEN", "")
-    mode = (os.environ.get("TELEGRAM_MODE") or file_env.get("TELEGRAM_MODE", "polling")).lower().strip()
-    base_url = (os.environ.get("PUBLIC_BASE_URL") or file_env.get("PUBLIC_BASE_URL", "")).rstrip("/")
-    webhook_secret = os.environ.get("WEBHOOK_SECRET_TOKEN") or file_env.get("WEBHOOK_SECRET_TOKEN", "")
-
-    if not token:
-        print("SKIP: TELEGRAM_BOT_TOKEN is not set in .env yet.")
-        return 0
-
-    print("=== Luvora AI One-Click Telegram Bot Bootstrapper ===")
+def _bootstrap_one(
+    bot_key: str,
+    token: str,
+    mode: str,
+    base_url: str,
+    webhook_path: str,
+    webhook_secret: str,
+) -> None:
+    meta = BOT_META[bot_key]
+    label = meta["display_name"]
     me = _tg_call(token, "getMe")["result"]
     bot_username = me.get("username", "unknown")
-    print(f"[1/5] Connected bot: @{bot_username} (id={me.get('id')})")
+    print(f"[{label}] Connected bot: @{bot_username} (id={me.get('id')})")
 
     _tg_call(token, "setMyCommands", {"commands": BOT_COMMANDS})
-    print(f"[2/5] Registered {len(BOT_COMMANDS)} slash commands")
-
-    _tg_call(token, "setMyShortDescription", {"short_description": BOT_SHORT_DESCRIPTION})
-    _tg_call(token, "setMyDescription", {"description": BOT_DESCRIPTION})
-    print("[3/5] Updated bot short description and welcome description")
-
+    _tg_call(token, "setMyShortDescription", {"short_description": meta["short_description"]})
+    _tg_call(token, "setMyDescription", {"description": meta["description"]})
     _tg_call(token, "setChatMenuButton", {"menu_button": {"type": "commands"}})
-    print("[4/5] Enabled persistent Telegram '/' command menu button")
+    print(f"[{label}] Registered {len(BOT_COMMANDS)} commands, profile descriptions & menu button")
 
     if mode == "webhook" and base_url.startswith("https://"):
         if not webhook_secret:
             raise RuntimeError("WEBHOOK_SECRET_TOKEN must be set when TELEGRAM_MODE=webhook.")
-        webhook_url = f"{base_url}/api/telegram/webhook"
+        clean_path = webhook_path if webhook_path.startswith("/") else f"/{webhook_path}"
+        webhook_url = f"{base_url}{clean_path}"
         _tg_call(
             token,
             "setWebhook",
@@ -122,12 +146,55 @@ def main() -> int:
                 "drop_pending_updates": True,
             },
         )
-        print(f"[5/5] Webhook configured with secret verification: {webhook_url}")
+        print(f"[{label}] Webhook configured: {webhook_url}")
     else:
         _tg_call(token, "deleteWebhook", {"drop_pending_updates": True})
-        print("[5/5] Polling mode active (webhook cleared safely).")
+        print(f"[{label}] Polling mode active (webhook cleared safely).")
 
-    print(f"READY: @{bot_username} is fully configured and ready to chat.")
+
+def main() -> int:
+    root = Path(__file__).resolve().parent.parent
+    file_env = _load_env(root / ".env")
+
+    mode = _env_val(file_env, "TELEGRAM_MODE", "polling").lower()
+    base_url = _env_val(file_env, "PUBLIC_BASE_URL").rstrip("/")
+    shared_secret = _env_val(file_env, "WEBHOOK_SECRET_TOKEN")
+
+    targets: list[tuple[str, str, str, str]] = []
+    alina_tok = _env_val(file_env, "ALINA_BOT_TOKEN")
+    ryan_tok = _env_val(file_env, "RYAN_BOT_TOKEN")
+    legacy_tok = _env_val(file_env, "TELEGRAM_BOT_TOKEN")
+
+    if alina_tok:
+        targets.append((
+            "alina",
+            alina_tok,
+            _env_val(file_env, "ALINA_WEBHOOK_PATH", BOT_META["alina"]["webhook_path"]),
+            _env_val(file_env, "ALINA_WEBHOOK_SECRET_TOKEN") or shared_secret,
+        ))
+    if ryan_tok:
+        targets.append((
+            "ryan",
+            ryan_tok,
+            _env_val(file_env, "RYAN_WEBHOOK_PATH", BOT_META["ryan"]["webhook_path"]),
+            _env_val(file_env, "RYAN_WEBHOOK_SECRET_TOKEN") or shared_secret,
+        ))
+    if not targets and legacy_tok:
+        targets.append((
+            "default",
+            legacy_tok,
+            _env_val(file_env, "TELEGRAM_WEBHOOK_PATH", BOT_META["default"]["webhook_path"]),
+            shared_secret,
+        ))
+
+    if not targets:
+        print("SKIP: No Telegram bot tokens (ALINA_BOT_TOKEN / RYAN_BOT_TOKEN / TELEGRAM_BOT_TOKEN) set in .env yet.")
+        return 0
+
+    print("=== Luvora AI Dual-Bot Telegram Bootstrapper ===")
+    for bot_key, token, wh_path, secret in targets:
+        _bootstrap_one(bot_key, token, mode, base_url, wh_path, secret)
+    print(f"READY: Bootstrapped {len(targets)} Telegram bot(s) successfully.")
     return 0
 
 

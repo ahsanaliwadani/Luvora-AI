@@ -34,11 +34,11 @@ fi
 TOTAL_RAM_MB="$(free -m | awk '/^Mem:/{print $2}')"
 echo "[2/13] Total RAM: ${TOTAL_RAM_MB} MB"
 if (( TOTAL_RAM_MB < 3500 )); then
-  PRIMARY_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
+  PRIMARY_MODEL="qwen2.5:0.5b-instruct-q4_K_M"
   FALLBACK_MODEL="llama3.2:1b-instruct-q4_K_M"
 else
-  PRIMARY_MODEL="qwen2.5:3b-instruct-q4_K_M"
-  FALLBACK_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
+  PRIMARY_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
+  FALLBACK_MODEL="qwen2.5:0.5b-instruct-q4_K_M"
 fi
 echo "       Selected primary model: ${PRIMARY_MODEL}"
 echo "       Selected fallback model: ${FALLBACK_MODEL}"
@@ -142,12 +142,18 @@ else
   cp "${APP_DIR}/.env.example" "${ENV_FILE}"
   SECRET_KEY="$(openssl rand -hex 32)"
   WEBHOOK_SECRET="$(openssl rand -hex 24)"
+  ALINA_TOKEN="${LUVORA_ALINA_BOT_TOKEN:-}"
+  RYAN_TOKEN="${LUVORA_RYAN_BOT_TOKEN:-}"
   TG_TOKEN="${LUVORA_TG_TOKEN:-}"
   DOMAIN="${LUVORA_DOMAIN:-}"
 
   if [[ "${NON_INTERACTIVE:-0}" != "1" ]]; then
-    if [[ -z "${TG_TOKEN}" ]]; then
-      read -r -s -p "Telegram Bot Token (hidden, leave blank to configure later): " TG_TOKEN
+    if [[ -z "${ALINA_TOKEN}" ]]; then
+      read -r -s -p "Alina Telegram Bot Token (hidden, leave blank to configure later): " ALINA_TOKEN
+      echo ""
+    fi
+    if [[ -z "${RYAN_TOKEN}" ]]; then
+      read -r -s -p "Ryan Telegram Bot Token (hidden, leave blank to configure later): " RYAN_TOKEN
       echo ""
     fi
     if [[ -z "${DOMAIN}" ]]; then
@@ -155,6 +161,8 @@ else
     fi
   fi
 
+  ALINA_TOKEN="$(printf '%s' "${ALINA_TOKEN}" | tr -d '\r\n"')"
+  RYAN_TOKEN="$(printf '%s' "${RYAN_TOKEN}" | tr -d '\r\n"')"
   TG_TOKEN="$(printf '%s' "${TG_TOKEN}" | tr -d '\r\n"')"
   # Strip ANSI escape codes, http(s):// prefix, paths, and whitespace safely
   DOMAIN="$(python3 - "${DOMAIN}" <<'PYEOF'
@@ -168,11 +176,11 @@ print(raw.lower())
 PYEOF
 )"
 
-  python3 - "${ENV_FILE}" "${SECRET_KEY}" "${WEBHOOK_SECRET}" "${PRIMARY_MODEL}" "${FALLBACK_MODEL}" "${TG_TOKEN}" "${DOMAIN}" <<'PYEOF'
+  python3 - "${ENV_FILE}" "${SECRET_KEY}" "${WEBHOOK_SECRET}" "${PRIMARY_MODEL}" "${FALLBACK_MODEL}" "${ALINA_TOKEN}" "${RYAN_TOKEN}" "${TG_TOKEN}" "${DOMAIN}" <<'PYEOF'
 import sys, pathlib
 
 env_path = pathlib.Path(sys.argv[1])
-secret_key, webhook_secret, primary, fallback, tg_token, domain = sys.argv[2:8]
+secret_key, webhook_secret, primary, fallback, alina_token, ryan_token, tg_token, domain = sys.argv[2:10]
 
 updates = {
     "SECRET_KEY": secret_key,
@@ -180,6 +188,10 @@ updates = {
     "OLLAMA_PRIMARY_MODEL": primary,
     "OLLAMA_FALLBACK_MODEL": fallback,
 }
+if alina_token:
+    updates["ALINA_BOT_TOKEN"] = alina_token
+if ryan_token:
+    updates["RYAN_BOT_TOKEN"] = ryan_token
 if tg_token:
     updates["TELEGRAM_BOT_TOKEN"] = tg_token
 if domain:

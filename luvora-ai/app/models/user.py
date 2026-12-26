@@ -30,6 +30,7 @@ class User(Base):
     preferred_language: Mapped[str] = mapped_column(String(16), default="auto", index=True)
     response_mode: Mapped[str] = mapped_column(String(16), default="normal")  # short | normal | detailed
     communication_style: Mapped[str] = mapped_column(String(64), default="friendly")
+    default_relationship_mode: Mapped[str] = mapped_column(String(24), default="romantic")  # romantic | friendly | playful | deep
     memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     status: Mapped[str] = mapped_column(String(24), default="active", index=True)  # active | suspended | blocked | deleted
     status_reason: Mapped[str] = mapped_column(String(255), default="")

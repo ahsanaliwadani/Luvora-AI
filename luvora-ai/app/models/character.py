@@ -18,11 +18,16 @@ class Character(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     slug: Mapped[str] = mapped_column(String(48), nullable=False, unique=True, index=True)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
+    gender: Mapped[str] = mapped_column(String(16), default="female")  # female | male | other
     tagline: Mapped[str] = mapped_column(String(140), default="")
     avatar_url: Mapped[str] = mapped_column(String(255), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     personality: Mapped[str] = mapped_column(Text, default="")
     speaking_style: Mapped[str] = mapped_column(Text, default="")
+    backstory: Mapped[str] = mapped_column(Text, default="")
+    affection_style: Mapped[str] = mapped_column(String(200), default="warm, attentive & playfully teasing")
+    default_dynamic: Mapped[str] = mapped_column(String(24), default="romantic")  # romantic | friendly | playful | deep
+    mood_tags: Mapped[str] = mapped_column(String(255), default="warm, affectionate, teasing, caring")
     interests: Mapped[str] = mapped_column(Text, default="")  # comma-separated or JSON string
     language_preferences: Mapped[str] = mapped_column(String(120), default="en,ur,roman_ur")
     system_instructions: Mapped[str] = mapped_column(Text, nullable=False)

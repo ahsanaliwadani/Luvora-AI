@@ -16,43 +16,70 @@
 
   const TAB_TITLES = {
     overview: "Overview",
+    bots: "Telegram Bots",
     users: "Users",
     characters: "Characters",
     ai: "AI Engine",
     conversations: "Conversations",
     billing: "Plans & Ledger",
     analytics: "Analytics & Audit",
-    brand: "Brand Kit",
     settings: "System & Ops",
   };
 
   const AI_PRESETS = [
     {
-      label: "Ultra-Fast",
+      label: "Hyper-Fast 0.5B",
       model: "qwen2.5:0.5b-instruct-q4_K_M",
       fallback: "qwen2.5:0.5b-instruct-q4_K_M",
       num_ctx: 512,
-      max_tokens: 85,
-      temperature: 0.78,
-      desc: "Lowest RAM · Fastest 1 OCPU replies",
+      max_tokens: 90,
+      temperature: 0.80,
+      desc: "Fastest 1 OCPU latency · ~0.45 GB RAM",
     },
     {
-      label: "Balanced",
+      label: "Ultra-Fast Llama 1B",
+      model: "llama3.2:1b-instruct-q4_K_M",
+      fallback: "qwen2.5:0.5b-instruct-q4_K_M",
+      num_ctx: 640,
+      max_tokens: 100,
+      temperature: 0.82,
+      desc: "Warm natural texting cadence · ~0.85 GB RAM",
+    },
+    {
+      label: "SmolTalk 1.7B",
+      model: "smollm2:1.7b",
+      fallback: "llama3.2:1b-instruct-q4_K_M",
+      num_ctx: 768,
+      max_tokens: 110,
+      temperature: 0.84,
+      desc: "Playful expressive dialogue · ~1.2 GB RAM",
+    },
+    {
+      label: "Balanced Qwen 1.5B",
       model: "qwen2.5:1.5b-instruct-q4_K_M",
       fallback: "qwen2.5:0.5b-instruct-q4_K_M",
       num_ctx: 768,
-      max_tokens: 105,
-      temperature: 0.78,
-      desc: "Warm natural tone · Fast & smart",
+      max_tokens: 110,
+      temperature: 0.82,
+      desc: "Best EN / Urdu / Roman Urdu balance · ~1.15 GB RAM",
     },
     {
-      label: "Quality",
+      label: "Rich Romance Llama 3B",
+      model: "llama3.2:3b-instruct-q4_K_M",
+      fallback: "llama3.2:1b-instruct-q4_K_M",
+      num_ctx: 1024,
+      max_tokens: 145,
+      temperature: 0.85,
+      desc: "Deep girlfriend/boyfriend tone · ~2.1 GB RAM",
+    },
+    {
+      label: "Multilingual Qwen 3B",
       model: "qwen2.5:3b-instruct-q4_K_M",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
       num_ctx: 1024,
       max_tokens: 150,
-      temperature: 0.78,
-      desc: "Richest replies · Higher CPU time",
+      temperature: 0.82,
+      desc: "Richest Urdu + Roman Urdu nuance · ~2.1 GB RAM",
     },
   ];
 
@@ -305,13 +332,13 @@
     renderLoadingSkeleton();
     try {
       if (tab === "overview") await renderOverview();
+      else if (tab === "bots") await renderBots();
       else if (tab === "users") await renderUsers();
       else if (tab === "characters") await renderCharacters();
       else if (tab === "ai") await renderAI();
       else if (tab === "conversations") await renderConversations();
       else if (tab === "billing") await renderBilling();
       else if (tab === "analytics") await renderAnalytics();
-      else if (tab === "brand") await renderBrandKit();
       else if (tab === "settings") await renderSettings();
       stampUpdated();
     } catch (err) {
@@ -371,6 +398,43 @@
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Independent Telegram Bots</h3>
+            <div class="card-sub">Alina &amp; Ryan run simultaneously with isolated memories and private chat histories.</div>
+          </div>
+          <button class="btn secondary small-btn" id="qa-manage-bots" type="button">Manage Bots</button>
+        </div>
+        <div class="bot-overview-grid">
+          ${(d.bots_summary || []).map((b) => {
+            const avatar = b.bot_key === "alina" ? "/static/avatars/alina.svg" : "/static/avatars/ryan.jpg";
+            const statusText = !b.token_configured ? "Token Missing" : (b.enabled ? (b.running_in_app ? "Online" : "Configured") : "Paused");
+            const statusTone = !b.token_configured ? "status-warn" : (b.enabled ? "status-ok" : "status-err");
+            return `
+              <div class="bot-mini-card">
+                <div class="bot-identity-row">
+                  <div class="bot-identity-left">
+                    <img class="bot-avatar-badge" src="${escapeHtml(avatar)}" alt="${escapeHtml(b.display_name)}" />
+                    <div>
+                      <div style="font-weight:700;font-size:14.5px;">${escapeHtml(b.display_name)} Bot</div>
+                      <div class="muted small mono">${b.username ? `@${escapeHtml(b.username)}` : escapeHtml(b.webhook_path)}</div>
+                    </div>
+                  </div>
+                  <span class="${statusTone} mono small">${escapeHtml(statusText)}</span>
+                </div>
+                <div class="bot-stat-row">
+                  <div class="bot-stat-box"><div class="bot-stat-label">Users</div><div class="bot-stat-val">${b.stats.total_users}</div></div>
+                  <div class="bot-stat-box"><div class="bot-stat-label">Messages</div><div class="bot-stat-val">${b.stats.total_messages}</div></div>
+                  <div class="bot-stat-box"><div class="bot-stat-label">Today</div><div class="bot-stat-val">${b.stats.messages_today}</div></div>
+                  <div class="bot-stat-box"><div class="bot-stat-label">Memories</div><div class="bot-stat-val">${b.stats.total_memories}</div></div>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+
       <div class="split-2">
         <div class="card">
           <div class="card-head">
@@ -400,7 +464,7 @@
           </div>
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">Database</span><span class="kv-val ${statusClass(d.database_status)}">${escapeHtml(d.database_status)}</span></div>
-            <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(d.telegram_mode)} · ${d.telegram_configured ? "Token set" : "Token missing"}</span></div>
+            <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(d.telegram_mode)} · ${d.alina_configured ? "Alina ✓" : "Alina —"} / ${d.ryan_configured ? "Ryan ✓" : "Ryan —"}</span></div>
             <div class="kv-row"><span class="kv-key">Active Inferences</span><span class="kv-val mono">${d.ai.active_requests} / ${d.ai.concurrency_limit}</span></div>
             <div class="kv-row"><span class="kv-key">Waiting Queue</span><span class="kv-val mono">${d.ai.queue_waiting} / ${d.ai.queue_max_size}</span></div>
             <div class="kv-row"><span class="kv-key">Avg Latency (boot)</span><span class="kv-val mono">${escapeHtml(avgLatency)}</span></div>
@@ -411,6 +475,7 @@
       </div>
     `;
 
+    document.getElementById("qa-manage-bots").addEventListener("click", () => switchTab("bots"));
     document.getElementById("qa-warmup").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -450,6 +515,190 @@
     document.getElementById("qa-ai").addEventListener("click", () => switchTab("ai"));
   }
 
+  // ==================== TELEGRAM BOTS (ALINA & RYAN) ====================
+  async function renderBots() {
+    const data = await api("/api/admin/bots");
+    const bots = data.bots || [];
+    const models = data.available_models || [];
+
+    els.tabContent.innerHTML = `
+      <div class="alert info">
+        <strong>Alina</strong> and <strong>Ryan</strong> run as two independent Telegram bots with strict memory namespace isolation (<span class="mono">alina:{user_id}:memory</span> &amp; <span class="mono">ryan:{user_id}:memory</span>). Neither bot can read the other's private chats or memories.
+      </div>
+
+      <div class="split-2">
+        ${bots.map((b) => {
+          const cfg = b.config || {};
+          const avatar = b.bot_key === "alina" ? "/static/avatars/alina.svg" : "/static/avatars/ryan.jpg";
+          const avgMs = b.stats.avg_latency_ms != null ? `${b.stats.avg_latency_ms} ms` : "—";
+          return `
+            <div class="card" data-bot-card="${escapeHtml(b.bot_key)}">
+              <div class="card-head">
+                <div class="bot-identity-left">
+                  <img class="bot-avatar-badge" src="${escapeHtml(avatar)}" alt="${escapeHtml(b.display_name)}" />
+                  <div>
+                    <h3>${escapeHtml(b.display_name)} Bot <span class="bot-tag">${escapeHtml(b.gender)}</span></h3>
+                    <div class="card-sub mono">${b.configured_username ? `@${escapeHtml(b.configured_username)}` : "Username auto-detected on check"}</div>
+                  </div>
+                </div>
+                <button type="button" class="btn secondary small-btn" data-bot-check="${escapeHtml(b.bot_key)}">Check Telegram</button>
+              </div>
+
+              <div class="bot-stat-row" style="margin-bottom:14px;">
+                <div class="bot-stat-box"><div class="bot-stat-label">Users</div><div class="bot-stat-val">${b.stats.total_users}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Total Msgs</div><div class="bot-stat-val">${b.stats.total_messages}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Today</div><div class="bot-stat-val">${b.stats.messages_today}</div></div>
+                <div class="bot-stat-box"><div class="bot-stat-label">Avg Latency</div><div class="bot-stat-val" style="font-size:13px;">${escapeHtml(avgMs)}</div></div>
+              </div>
+
+              <div class="kv-list" style="margin-bottom:14px;">
+                <div class="kv-row">
+                  <span class="kv-key">Bot Token</span>
+                  <span class="kv-val ${b.token_configured ? "status-ok" : "status-err"}">${b.token_configured ? "Configured" : "Not configured in .env"}</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Mode &amp; Runtime</span>
+                  <span class="kv-val mono">${escapeHtml(b.mode)} · ${b.running_in_app ? "Loaded in app" : "External / Standby"}</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Webhook Endpoint</span>
+                  <span class="kv-val mono small">${escapeHtml(b.expected_webhook_url || b.webhook_path)}</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Memory Namespace</span>
+                  <span class="kv-val mono small">${escapeHtml(b.bot_key)}:{user_id}:memory (${b.stats.total_memories} items)</span>
+                </div>
+              </div>
+
+              <div id="bot-probe-${escapeHtml(b.bot_key)}" style="margin-bottom:14px;"></div>
+
+              <form class="form-stack" data-bot-form="${escapeHtml(b.bot_key)}">
+                <div class="form-grid-2">
+                  <label class="check-inline">
+                    <input type="checkbox" name="enabled" ${cfg.enabled ? "checked" : ""} />
+                    <span>Bot Active (accept replies)</span>
+                  </label>
+                  <label class="check-inline">
+                    <input type="checkbox" name="allow_character_switching" ${cfg.allow_character_switching ? "checked" : ""} />
+                    <span>Allow /characters switching</span>
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Model Override (optional)</span>
+                    <select name="model_override">
+                      <option value="">Use Global AI Model</option>
+                      ${models.map((m) => `<option value="${escapeHtml(m)}" ${cfg.model_override === m ? "selected" : ""}>${escapeHtml(m)}</option>`).join("")}
+                      ${cfg.model_override && !models.includes(cfg.model_override) ? `<option value="${escapeHtml(cfg.model_override)}" selected>${escapeHtml(cfg.model_override)}</option>` : ""}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Default Vibe</span>
+                    <select name="default_dynamic">
+                      <option value="romantic" ${cfg.default_dynamic === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                      <option value="playful" ${cfg.default_dynamic === "playful" ? "selected" : ""}>Playful</option>
+                      <option value="deep" ${cfg.default_dynamic === "deep" ? "selected" : ""}>Deep</option>
+                      <option value="friendly" ${cfg.default_dynamic === "friendly" ? "selected" : ""}>Friendly</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Response Mode</span>
+                    <select name="response_mode">
+                      <option value="short" ${cfg.response_mode === "short" ? "selected" : ""}>Short</option>
+                      <option value="normal" ${(cfg.response_mode || "normal") === "normal" ? "selected" : ""}>Normal</option>
+                      <option value="detailed" ${cfg.response_mode === "detailed" ? "selected" : ""}>Detailed</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Temperature</span>
+                    <input type="number" step="0.05" min="0" max="2" name="temperature" placeholder="Global" value="${cfg.temperature != null ? escapeHtml(cfg.temperature) : ""}" />
+                  </label>
+                  <label class="field">
+                    <span>Max Tokens</span>
+                    <input type="number" min="32" max="512" name="max_tokens" placeholder="Global" value="${cfg.max_tokens != null ? escapeHtml(cfg.max_tokens) : ""}" />
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>Custom /start Welcome Message (optional)</span>
+                  <textarea name="welcome_message" maxlength="800" rows="2" placeholder="Leave blank for ${escapeHtml(b.display_name)}'s built-in greeting...">${escapeHtml(cfg.welcome_message || "")}</textarea>
+                </label>
+
+                <label class="field">
+                  <span>Bot-Specific System Instructions Add-on (optional)</span>
+                  <textarea name="system_prompt_addon" maxlength="1000" rows="2" placeholder="Extra style or behavior rules just for ${escapeHtml(b.display_name)} Bot...">${escapeHtml(cfg.system_prompt_addon || "")}</textarea>
+                </label>
+
+                <button type="submit" class="btn primary">Save ${escapeHtml(b.display_name)} Config</button>
+              </form>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+
+    els.tabContent.querySelectorAll("[data-bot-check]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const botKey = btn.dataset.botCheck;
+        const out = document.getElementById(`bot-probe-${botKey}`);
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+        try {
+          const res = await api(`/api/admin/bots/${botKey}/check`, { method: "POST" });
+          if (!res.ok) {
+            out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Telegram connection check failed")}</div>`;
+          } else {
+            out.innerHTML = `
+              <div class="alert success">
+                Connected as <strong>@${escapeHtml(res.username || botKey)}</strong> · Mode: <span class="mono">${escapeHtml(res.mode)}</span> · Pending updates: <span class="mono">${res.pending_updates}</span>
+                ${res.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(res.webhook_url)}</div>` : ""}
+                ${res.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(res.last_error_message)}</div>` : ""}
+              </div>`;
+          }
+        } catch (err) {
+          out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Check Telegram";
+        }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-bot-form]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const botKey = form.dataset.botForm;
+        const fd = new FormData(form);
+        const tempRaw = String(fd.get("temperature") || "").trim();
+        const tokRaw = String(fd.get("max_tokens") || "").trim();
+        try {
+          await api(`/api/admin/bots/${botKey}/config`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              enabled: form.querySelector('[name="enabled"]').checked,
+              allow_character_switching: form.querySelector('[name="allow_character_switching"]').checked,
+              model_override: String(fd.get("model_override") || "").trim(),
+              default_dynamic: fd.get("default_dynamic"),
+              response_mode: fd.get("response_mode"),
+              temperature: tempRaw === "" ? null : Number(tempRaw),
+              max_tokens: tokRaw === "" ? null : Number(tokRaw),
+              welcome_message: String(fd.get("welcome_message") || "").trim(),
+              system_prompt_addon: String(fd.get("system_prompt_addon") || "").trim(),
+            }),
+          });
+          toast(`Saved configuration for ${botKey} bot.`, "ok");
+          renderBots();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+  }
+
   // ==================== USERS ====================
   async function renderUsers() {
     const params = new URLSearchParams({
@@ -471,6 +720,21 @@
             <option value="free" ${u.plan === "free" ? "selected" : ""}>Free</option>
             <option value="premium" ${u.plan === "premium" ? "selected" : ""}>Premium</option>
             <option value="admin" ${u.plan === "admin" ? "selected" : ""}>Admin</option>
+          </select>
+        </td>
+        <td>
+          <select class="table-select" data-lang-user="${escapeHtml(u.id)}" aria-label="Language for ${escapeHtml(u.display_name || "user")}">
+            <option value="auto" ${u.preferred_language === "auto" ? "selected" : ""}>Auto</option>
+            <option value="en" ${u.preferred_language === "en" ? "selected" : ""}>English</option>
+            <option value="ur" ${u.preferred_language === "ur" ? "selected" : ""}>Urdu</option>
+            <option value="roman_ur" ${u.preferred_language === "roman_ur" ? "selected" : ""}>Roman Urdu</option>
+          </select>
+        </td>
+        <td>
+          <select class="table-select" data-mode-user="${escapeHtml(u.id)}" aria-label="Response mode for ${escapeHtml(u.display_name || "user")}">
+            <option value="short" ${u.response_mode === "short" ? "selected" : ""}>Short</option>
+            <option value="normal" ${(u.response_mode || "normal") === "normal" ? "selected" : ""}>Normal</option>
+            <option value="detailed" ${u.response_mode === "detailed" ? "selected" : ""}>Detailed</option>
           </select>
         </td>
         <td class="soft">${escapeHtml(u.selected_character || "—")}</td>
@@ -510,6 +774,8 @@
                 <th>User</th>
                 <th>Status</th>
                 <th>Plan</th>
+                <th>Language</th>
+                <th>Mode</th>
                 <th>Character</th>
                 <th class="num">Today</th>
                 <th class="num">Credits</th>
@@ -517,7 +783,7 @@
                 <th>Actions</th>
               </tr>
             </thead>
-            <tbody>${rows || `<tr><td colspan="8" class="empty-state">No Telegram users match this filter yet.</td></tr>`}</tbody>
+            <tbody>${rows || `<tr><td colspan="10" class="empty-state">No Telegram users match this filter yet.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -546,6 +812,34 @@
           renderUsers();
         } catch (err) {
           toast(err.message, "err");
+        }
+      });
+    });
+    els.tabContent.querySelectorAll("[data-lang-user]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await api(`/api/admin/users/${sel.dataset.langUser}/preferences`, {
+            method: "PATCH",
+            body: JSON.stringify({ preferred_language: sel.value }),
+          });
+          toast(`Language preference saved (${sel.value}).`, "ok");
+        } catch (err) {
+          toast(err.message, "err");
+          renderUsers();
+        }
+      });
+    });
+    els.tabContent.querySelectorAll("[data-mode-user]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await api(`/api/admin/users/${sel.dataset.modeUser}/preferences`, {
+            method: "PATCH",
+            body: JSON.stringify({ response_mode: sel.value }),
+          });
+          toast(`Response mode saved (${sel.value}).`, "ok");
+        } catch (err) {
+          toast(err.message, "err");
+          renderUsers();
         }
       });
     });
@@ -718,13 +1012,17 @@
   function paintCharacters() {
     const q = state.charSearch.trim().toLowerCase();
     const filtered = state.cachedChars.filter((c) => {
+      if (state.charFilter === "female" && c.gender !== "female") return false;
+      if (state.charFilter === "male" && c.gender !== "male") return false;
       if (state.charFilter === "free" && c.tier !== "free") return false;
       if (state.charFilter === "premium" && c.tier !== "premium") return false;
       if (state.charFilter === "enabled" && !c.is_enabled) return false;
       if (state.charFilter === "disabled" && c.is_enabled) return false;
-      if (q && !`${c.name} ${c.slug} ${c.tagline} ${c.description}`.toLowerCase().includes(q)) return false;
+      if (q && !`${c.name} ${c.slug} ${c.tagline} ${c.description} ${c.gender || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
+
+    const genderLabel = (g) => (g === "female" ? "Female" : g === "male" ? "Male" : "Custom");
 
     const cards = filtered.map((c) => `
       <div class="char-card">
@@ -735,6 +1033,10 @@
             <div class="char-meta">
               <span class="mono">${escapeHtml(c.slug)}</span>
               <span aria-hidden="true"> · </span>
+              <span>${genderLabel(c.gender)}</span>
+              <span aria-hidden="true"> · </span>
+              <span>${escapeHtml((c.default_dynamic || "romantic").replace(/^./, (ch) => ch.toUpperCase()))}</span>
+              <span aria-hidden="true"> · </span>
               <span>${c.tier === "premium" ? "Premium" : "Free"}</span>
               <span aria-hidden="true"> · </span>
               <span class="${c.is_enabled ? "status-ok" : "status-err"}">${c.is_enabled ? "Enabled" : "Disabled"}</span>
@@ -743,8 +1045,10 @@
         </div>
         <div class="char-tagline">${escapeHtml(c.tagline || "No tagline")}</div>
         <p class="char-desc">${escapeHtml(c.description || "No description provided.")}</p>
+        ${c.backstory ? `<div class="muted small truncate" title="${escapeHtml(c.backstory)}">Story: ${escapeHtml(c.backstory)}</div>` : ""}
         <div class="char-actions">
           <button class="btn secondary small-btn" type="button" data-char-edit="${escapeHtml(c.id)}">Edit</button>
+          <button class="btn ghost small-btn" type="button" data-char-preview="${escapeHtml(c.id)}">Preview Prompt</button>
           <button class="btn ghost small-btn" type="button" data-char-avatar="${escapeHtml(c.id)}">Avatar</button>
           <button class="btn ghost small-btn" type="button" data-char-dup="${escapeHtml(c.id)}">Duplicate</button>
           <button class="btn ghost small-btn" type="button" data-char-toggle="${escapeHtml(c.id)}" data-enabled="${c.is_enabled}">${c.is_enabled ? "Disable" : "Enable"}</button>
@@ -759,7 +1063,7 @@
           <div class="toolbar-group">
             <input id="char-search-input" class="search-input" type="search" placeholder="Search characters..." value="${escapeHtml(state.charSearch)}" />
             <div class="segmented" role="group" aria-label="Filter characters">
-              ${[["all", "All"], ["free", "Free"], ["premium", "Premium"], ["enabled", "Enabled"], ["disabled", "Disabled"]]
+              ${[["all", "All"], ["female", "Female"], ["male", "Male"], ["free", "Free"], ["premium", "Premium"], ["enabled", "Enabled"], ["disabled", "Disabled"]]
                 .map(([k, lbl]) => `<button type="button" class="seg-btn ${state.charFilter === k ? "active" : ""}" data-char-filter="${k}">${lbl}</button>`)
                 .join("")}
             </div>
@@ -788,7 +1092,7 @@
       btn.disabled = true;
       try {
         const res = await api("/api/admin/characters/refresh-defaults", { method: "POST" });
-        toast(`Updated ${res.updated} starter character(s) & studio portraits.`, "ok");
+        toast(`Synced ${res.updated} updated / ${res.created} added starter personas & portraits.`, "ok");
         renderCharacters();
       } catch (err) {
         toast(err.message, "err");
@@ -801,6 +1105,12 @@
       btn.addEventListener("click", () => {
         const c = state.cachedChars.find((x) => x.id === btn.dataset.charEdit);
         if (c) openCharacterModal(c);
+      });
+    });
+    els.tabContent.querySelectorAll("[data-char-preview]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const c = state.cachedChars.find((x) => x.id === btn.dataset.charPreview);
+        if (c) openPromptPreviewModal(c);
       });
     });
     els.tabContent.querySelectorAll("[data-char-avatar]").forEach((btn) => {
@@ -867,37 +1177,71 @@
   function openCharacterModal(existing) {
     const isEdit = Boolean(existing);
     const c = existing || {
-      name: "", slug: "", tagline: "", tier: "free", sort_order: 10, is_enabled: true,
-      description: "", personality: "", speaking_style: "", interests: "",
+      name: "", slug: "", gender: "female", tagline: "", tier: "free", sort_order: 10, is_enabled: true,
+      default_dynamic: "romantic", affection_style: "warm, attentive & playfully teasing", mood_tags: "warm, affectionate, teasing, caring",
+      backstory: "", description: "", personality: "", speaking_style: "", interests: "",
       language_preferences: "en,ur,roman_ur", system_instructions: "", welcome_message: "",
+      example_conversations: [],
     };
+    const examples = Array.isArray(c.example_conversations) ? c.example_conversations.map((e) => ({ user: e.user || "", assistant: e.assistant || "" })) : [];
+
+    const renderExampleRows = (list) => list.map((ex, idx) => `
+      <div class="example-pair-row" data-ex-idx="${idx}">
+        <div class="example-pair-head">
+          <span>Example #${idx + 1}</span>
+          <button type="button" class="btn ghost small-btn" data-ex-remove="${idx}" style="min-height:24px;padding:2px 8px;">Remove</button>
+        </div>
+        <input type="text" data-ex-user="${idx}" value="${escapeHtml(ex.user)}" placeholder="User message (e.g. Aaj mera din acha nahi tha.)" />
+        <textarea data-ex-assistant="${idx}" style="min-height:54px;" placeholder="Character reply in their distinctive voice">${escapeHtml(ex.assistant)}</textarea>
+      </div>
+    `).join("");
 
     openModal(
       isEdit ? `Edit Character — ${c.name}` : "Create New Character",
       `
         <form id="char-form" class="form-stack">
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <label class="field"><span>Name</span><input name="name" required maxlength="80" value="${escapeHtml(c.name)}" placeholder="Aisha" /></label>
             <label class="field"><span>Slug</span><input name="slug" required pattern="[a-z0-9_-]+" maxlength="48" value="${escapeHtml(c.slug)}" placeholder="aisha" ${isEdit ? "disabled" : ""} /></label>
+            <label class="field"><span>Gender</span>
+              <select name="gender">
+                <option value="female" ${(c.gender || "female") === "female" ? "selected" : ""}>Female</option>
+                <option value="male" ${c.gender === "male" ? "selected" : ""}>Male</option>
+                <option value="other" ${c.gender === "other" ? "selected" : ""}>Custom</option>
+              </select>
+            </label>
           </div>
           <div class="form-grid-3">
-            <label class="field"><span>Tagline</span><input name="tagline" maxlength="140" value="${escapeHtml(c.tagline)}" placeholder="Warm & witty" /></label>
+            <label class="field"><span>Tagline</span><input name="tagline" maxlength="140" value="${escapeHtml(c.tagline)}" placeholder="Sweet girlfriend vibe" /></label>
+            <label class="field"><span>Default Vibe</span>
+              <select name="default_dynamic">
+                <option value="romantic" ${(c.default_dynamic || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                <option value="playful" ${c.default_dynamic === "playful" ? "selected" : ""}>Playful Banter</option>
+                <option value="deep" ${c.default_dynamic === "deep" ? "selected" : ""}>Deep Emotional</option>
+                <option value="friendly" ${c.default_dynamic === "friendly" ? "selected" : ""}>Warm Friendly</option>
+              </select>
+            </label>
             <label class="field"><span>Tier</span>
               <select name="tier">
                 <option value="free" ${c.tier === "free" ? "selected" : ""}>Free</option>
                 <option value="premium" ${c.tier === "premium" ? "selected" : ""}>Premium</option>
               </select>
             </label>
-            <label class="field"><span>Sort Order</span><input type="number" name="sort_order" min="0" max="999" value="${c.sort_order ?? 0}" /></label>
           </div>
+          <div class="form-grid-2">
+            <label class="field"><span>Affection Style</span><input name="affection_style" maxlength="200" value="${escapeHtml(c.affection_style || "")}" placeholder="cute teasing, pet names & warm check-ins" /></label>
+            <label class="field"><span>Mood Tags</span><input name="mood_tags" maxlength="255" value="${escapeHtml(c.mood_tags || "")}" placeholder="affectionate, playful, flirty, caring" /></label>
+          </div>
+          <label class="field"><span>Custom Intimate Backstory</span><textarea name="backstory" maxlength="2000" placeholder="How you two met, shared late-night habits, inside jokes...">${escapeHtml(c.backstory || "")}</textarea></label>
           <label class="field"><span>Description</span><textarea name="description" maxlength="1200">${escapeHtml(c.description)}</textarea></label>
           <div class="form-grid-2">
             <label class="field"><span>Personality</span><textarea name="personality" maxlength="1500">${escapeHtml(c.personality)}</textarea></label>
             <label class="field"><span>Speaking Style</span><textarea name="speaking_style" maxlength="1000">${escapeHtml(c.speaking_style)}</textarea></label>
           </div>
-          <div class="form-grid-2">
-            <label class="field"><span>Interests</span><input name="interests" maxlength="500" value="${escapeHtml(c.interests)}" placeholder="music, books, travel" /></label>
+          <div class="form-grid-3">
+            <label class="field"><span>Interests</span><input name="interests" maxlength="500" value="${escapeHtml(c.interests)}" placeholder="music, late-night drives" /></label>
             <label class="field"><span>Languages</span><input name="language_preferences" maxlength="120" value="${escapeHtml(c.language_preferences)}" placeholder="en,ur,roman_ur" /></label>
+            <label class="field"><span>Sort Order</span><input type="number" name="sort_order" min="0" max="999" value="${c.sort_order ?? 0}" /></label>
           </div>
           <label class="field">
             <span style="display:flex;justify-content:space-between;align-items:center;">
@@ -907,6 +1251,13 @@
             <textarea name="system_instructions" id="sys-instr-input" required minlength="10" maxlength="4000">${escapeHtml(c.system_instructions)}</textarea>
           </label>
           <label class="field"><span>Welcome Message (min 5 chars)</span><textarea name="welcome_message" required minlength="5" maxlength="1200">${escapeHtml(c.welcome_message)}</textarea></label>
+          <div class="field">
+            <span style="display:flex;justify-content:space-between;align-items:center;">
+              <span>Example Conversations (few-shot voice anchors)</span>
+              <button type="button" class="btn secondary small-btn" id="add-ex-btn" style="min-height:28px;padding:4px 10px;">+ Add Example</button>
+            </span>
+            <div id="ex-pair-list" class="example-pair-list">${renderExampleRows(examples)}</div>
+          </div>
           <label class="field-check"><input type="checkbox" name="is_enabled" ${c.is_enabled ? "checked" : ""} /><span>Enabled for Telegram users</span></label>
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="char-cancel">Cancel</button>
@@ -917,11 +1268,46 @@
       (body) => {
         const sysInput = body.querySelector("#sys-instr-input");
         const sysEst = body.querySelector("#sys-token-est");
+        const exListEl = body.querySelector("#ex-pair-list");
+
+        const syncExamplesFromDom = () => {
+          const rows = [];
+          exListEl.querySelectorAll(".example-pair-row").forEach((row) => {
+            const u = (row.querySelector("[data-ex-user]")?.value || "").trim();
+            const a = (row.querySelector("[data-ex-assistant]")?.value || "").trim();
+            rows.push({ user: u, assistant: a });
+          });
+          return rows;
+        };
+
+        const bindExampleRemove = () => {
+          exListEl.querySelectorAll("[data-ex-remove]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const cur = syncExamplesFromDom();
+              cur.splice(Number(btn.dataset.exRemove), 1);
+              exListEl.innerHTML = renderExampleRows(cur);
+              bindExampleRemove();
+            });
+          });
+        };
+        bindExampleRemove();
+
+        body.querySelector("#add-ex-btn").addEventListener("click", () => {
+          const cur = syncExamplesFromDom();
+          if (cur.length >= 6) {
+            toast("Keep up to 6 concise examples per character.", "err");
+            return;
+          }
+          cur.push({ user: "", assistant: "" });
+          exListEl.innerHTML = renderExampleRows(cur);
+          bindExampleRemove();
+        });
+
         const updateTokenEstimate = () => {
           const chars = (sysInput.value || "").length;
           const tok = chars ? Math.max(1, Math.round(chars / 4)) : 0;
-          sysEst.textContent = `~${tok} tok · ${chars}/220 injected`;
-          sysEst.className = `mono small ${chars > 220 ? "status-warn" : "muted"}`;
+          sysEst.textContent = `~${tok} tok · ${chars}/300 injected`;
+          sysEst.className = `mono small ${chars > 300 ? "status-warn" : "muted"}`;
         };
         sysInput.addEventListener("input", updateTokenEstimate);
         updateTokenEstimate();
@@ -929,9 +1315,15 @@
         body.querySelector("#char-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
+          const cleanedExamples = syncExamplesFromDom().filter((x) => x.user && x.assistant);
           const payload = {
             name: fd.get("name"),
+            gender: fd.get("gender"),
             tagline: fd.get("tagline"),
+            default_dynamic: fd.get("default_dynamic"),
+            affection_style: fd.get("affection_style"),
+            mood_tags: fd.get("mood_tags"),
+            backstory: fd.get("backstory"),
             tier: fd.get("tier"),
             sort_order: Number(fd.get("sort_order") || 0),
             description: fd.get("description"),
@@ -941,6 +1333,7 @@
             language_preferences: fd.get("language_preferences"),
             system_instructions: fd.get("system_instructions"),
             welcome_message: fd.get("welcome_message"),
+            example_conversations: cleanedExamples,
             is_enabled: body.querySelector('[name="is_enabled"]').checked,
           };
           try {
@@ -958,6 +1351,105 @@
             toast(err.message, "err");
           }
         });
+      }
+    );
+  }
+
+  function openPromptPreviewModal(c) {
+    openModal(
+      `Prompt Preview — ${c.name}`,
+      `
+        <form id="pp-form" class="form-stack">
+          <div class="form-grid-2">
+            <label class="field"><span>Preset Sample</span>
+              <select id="pp-preset">
+                <option value="Hello">Greeting (EN)</option>
+                <option value="My love">Affection (EN)</option>
+                <option value="Aaj mera din acha nahi tha.">Emotional (Roman Urdu)</option>
+                <option value="I'm bored">Playful / Bored (EN)</option>
+                <option value="آپ کیسے ہیں؟">Greeting (Urdu)</option>
+              </select>
+            </label>
+            <label class="field"><span>Relationship Vibe</span>
+              <select name="dynamic_mode">
+                <option value="romantic" ${(c.default_dynamic || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                <option value="playful" ${c.default_dynamic === "playful" ? "selected" : ""}>Playful</option>
+                <option value="deep" ${c.default_dynamic === "deep" ? "selected" : ""}>Deep</option>
+                <option value="friendly" ${c.default_dynamic === "friendly" ? "selected" : ""}>Friendly</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field"><span>Language</span>
+              <select name="preferred_language">
+                <option value="auto" selected>Auto-detect</option>
+                <option value="en">English</option>
+                <option value="roman_ur">Roman Urdu</option>
+                <option value="ur">Urdu</option>
+              </select>
+            </label>
+            <label class="field"><span>Mode</span>
+              <select name="response_mode">
+                <option value="short">Short</option>
+                <option value="normal" selected>Normal</option>
+                <option value="detailed">Detailed</option>
+              </select>
+            </label>
+          </div>
+          <div class="inline-select-row">
+            <input id="pp-message" name="message" value="Hello" placeholder="Enter a test message..." required />
+            <button type="submit" class="btn primary small-btn">Inspect</button>
+          </div>
+        </form>
+        <div id="pp-out"><div class="muted small">Loading assembled prompt...</div></div>
+      `,
+      (body) => {
+        const presetSel = body.querySelector("#pp-preset");
+        const msgInput = body.querySelector("#pp-message");
+        const out = body.querySelector("#pp-out");
+        const form = body.querySelector("#pp-form");
+
+        const runPreview = async () => {
+          const fd = new FormData(form);
+          try {
+            const res = await api(`/api/admin/characters/${c.id}/preview-prompt`, {
+              method: "POST",
+              body: JSON.stringify({
+                message: msgInput.value,
+                preferred_language: fd.get("preferred_language"),
+                response_mode: fd.get("response_mode"),
+                dynamic_mode: fd.get("dynamic_mode"),
+              }),
+            });
+            const fewShot = (res.messages || []).slice(1, -1);
+            out.innerHTML = `
+              <div class="kv-list" style="margin-bottom:10px;">
+                <div class="kv-row"><span class="kv-key">Language / Intent / Vibe</span><span class="kv-val mono">${escapeHtml(res.detected_language)} · ${escapeHtml(res.intent_hint)} · ${escapeHtml(res.dynamic_mode || "romantic")}</span></div>
+                <div class="kv-row"><span class="kv-key">Estimated Prompt Tokens</span><span class="kv-val mono">~${res.estimated_tokens} tok</span></div>
+              </div>
+              <div class="muted small" style="margin-bottom:6px;">Assembled System Prompt</div>
+              <div class="prompt-preview-box">${escapeHtml(res.system_prompt)}</div>
+              ${fewShot.length ? `
+                <div class="muted small" style="margin:12px 0 6px;">Matched 1-Shot Voice Anchor</div>
+                <div class="msg-list">
+                  ${fewShot.map((m) => `<div class="msg-item"><div class="msg-head"><strong>${escapeHtml(m.role)}</strong></div><div class="msg-body">${escapeHtml(m.content)}</div></div>`).join("")}
+                </div>
+              ` : ""}
+            `;
+          } catch (err) {
+            out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+          }
+        };
+
+        presetSel.addEventListener("change", () => {
+          msgInput.value = presetSel.value;
+          runPreview();
+        });
+        form.addEventListener("submit", (e) => {
+          e.preventDefault();
+          runPreview();
+        });
+        runPreview();
       }
     );
   }
@@ -1042,10 +1534,37 @@
   }
 
   // ==================== AI ENGINE ====================
+  let pullPollTimer = null;
+
   async function renderAI() {
-    const d = await api("/api/admin/ai/settings");
+    if (pullPollTimer) {
+      clearInterval(pullPollTimer);
+      pullPollTimer = null;
+    }
+    const [d, cat] = await Promise.all([api("/api/admin/ai/settings"), api("/api/admin/ai/catalog")]);
     const h = d.health;
     const installed = h.installed_models || [];
+    const recommended = cat.recommended || [];
+    const pullState = cat.pull_status || {};
+
+    const renderPullBanner = (ps) => {
+      if (!ps || (!ps.active && ps.status !== "completed" && ps.status !== "failed")) return "";
+      if (ps.status === "failed") {
+        return `<div class="alert error" style="margin-bottom:14px;">Model pull failed (${escapeHtml(ps.model)}): ${escapeHtml(ps.error || "Unknown error")}</div>`;
+      }
+      if (ps.status === "completed") {
+        return `<div class="alert success" style="margin-bottom:14px;">Self-hosted model <strong>${escapeHtml(ps.model)}</strong> deployed locally and ready to activate.</div>`;
+      }
+      return `
+        <div class="pull-status-banner">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <strong>Deploying <span class="mono">${escapeHtml(ps.model)}</span></strong>
+            <span class="mono small">${escapeHtml(ps.status)} · ${Number(ps.percent || 0)}%</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" style="width:${Math.min(100, Number(ps.percent || 0))}%"></div></div>
+        </div>
+      `;
+    };
 
     els.tabContent.innerHTML = `
       <div class="kpi-grid">
@@ -1075,7 +1594,7 @@
         <div class="card-head">
           <div>
             <h3>One-Click Speed Profiles</h3>
-            <div class="card-sub">Switch tuning presets optimized for 1 OCPU ARM64 hosting.</div>
+            <div class="card-sub">Switch fast self-hosted roleplay presets tuned for 1 OCPU ARM64.</div>
           </div>
           <button id="ai-warmup-btn" class="btn secondary small-btn" type="button">Warm Up &amp; Pin Active Model</button>
         </div>
@@ -1090,12 +1609,64 @@
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Self-Hosted Model Deployer (Ollama Catalog)</h3>
+            <div class="card-sub">Pull fast 0.5B–3B conversational models directly onto this VPS in the background, then click Use Primary.</div>
+          </div>
+          <form id="custom-pull-form" class="inline-select-row">
+            <input id="custom-pull-tag" type="text" style="width:230px;" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" required />
+            <button type="submit" class="btn primary small-btn">Pull Custom Tag</button>
+          </form>
+        </div>
+        <div id="pull-banner-wrap">${renderPullBanner(pullState)}</div>
+        <div class="model-catalog-grid">
+          ${recommended.map((m) => `
+            <div class="model-card">
+              <div>
+                <div class="model-card-head">
+                  <div class="model-card-title">${escapeHtml(m.label)}</div>
+                  <span class="small mono ${m.installed ? "status-ok" : "muted"}">${m.installed ? "Installed" : escapeHtml(m.speed)}</span>
+                </div>
+                <div class="model-card-tag">${escapeHtml(m.tag)}</div>
+                <p class="muted small" style="margin:6px 0 0;">${escapeHtml(m.strength)}</p>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
+                <span class="mono small muted">${escapeHtml(m.ram)}</span>
+                ${m.installed
+                  ? `<div class="row-actions">
+                       <button type="button" class="btn secondary small-btn" data-use-model="${escapeHtml(m.tag)}">Use Primary</button>
+                       <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m.tag)}">Warm</button>
+                     </div>`
+                  : `<button type="button" class="btn primary small-btn" data-pull-model="${escapeHtml(m.tag)}">Deploy / Pull</button>`}
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>
+
       <div class="split-2">
         <div class="card">
           <div class="card-head"><h3>Generation Parameters</h3></div>
           <form id="ai-form" class="form-stack">
-            <label class="field"><span>Primary Model</span><input name="primary_model" value="${escapeHtml(d.primary_model)}" required /></label>
-            <label class="field"><span>Fallback Model (low RAM / retry)</span><input name="fallback_model" value="${escapeHtml(d.fallback_model)}" required /></label>
+            <label class="field"><span>Primary Model</span>
+              <select id="primary-model-select" name="primary_model_select">
+                ${Array.from(new Set([d.primary_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.primary_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : " (pull or select)"}</option>`).join("")}
+                <option value="__custom__">Custom model tag…</option>
+              </select>
+              <div id="primary-custom-wrap" class="custom-model-wrap hidden">
+                <input id="primary-model-custom" type="text" placeholder="e.g. llama3.2:1b-instruct-q4_K_M" value="${escapeHtml(d.primary_model)}" />
+              </div>
+            </label>
+            <label class="field"><span>Fallback Model (low RAM / retry)</span>
+              <select id="fallback-model-select" name="fallback_model_select">
+                ${Array.from(new Set([d.fallback_model, ...installed, ...recommended.map((m) => m.tag)].filter(Boolean))).map((m) => `<option value="${escapeHtml(m)}" ${m === d.fallback_model ? "selected" : ""}>${escapeHtml(m)}${installed.includes(m) ? " ✓" : " (pull or select)"}</option>`).join("")}
+                <option value="__custom__">Custom model tag…</option>
+              </select>
+              <div id="fallback-custom-wrap" class="custom-model-wrap hidden">
+                <input id="fallback-model-custom" type="text" placeholder="e.g. qwen2.5:0.5b-instruct-q4_K_M" value="${escapeHtml(d.fallback_model)}" />
+              </div>
+            </label>
             <div class="form-grid-2">
               <label class="field"><span>Temperature</span><input type="number" step="0.05" min="0" max="2" name="temperature" value="${d.temperature}" /></label>
               <label class="field"><span>Top P</span><input type="number" step="0.05" min="0.1" max="1" name="top_p" value="${d.top_p}" /></label>
@@ -1122,7 +1693,7 @@
                     <button type="button" class="btn ghost small-btn" data-warm-model="${escapeHtml(m)}">Warm</button>
                   </div>
                 </div>`).join("")}</div>`
-            : `<div class="empty-state">No models reported by Ollama. Run <span class="mono">ollama pull qwen2.5:1.5b-instruct-q4_K_M</span> on your VPS.</div>`
+            : `<div class="empty-state">No models reported by Ollama yet. Use Deploy / Pull above or <span class="mono">ollama pull qwen2.5:1.5b-instruct-q4_K_M</span>.</div>`
           }
         </div>
       </div>
@@ -1132,24 +1703,32 @@
           <div class="card-head">
             <div>
               <h3>Live Chat Test Playground</h3>
-              <div class="card-sub">Test any character directly against your local Ollama model to verify speed and tone.</div>
+              <div class="card-sub">Test any character &amp; relationship vibe live against your local Ollama model.</div>
             </div>
           </div>
           <form id="test-chat-form" class="form-stack">
-            <div class="form-grid-2">
+            <div class="form-grid-3">
               <label class="field"><span>Character</span>
                 <select id="tc-char-select" name="character_id"></select>
               </label>
-              <label class="field"><span>Response Mode</span>
+              <label class="field"><span>Vibe</span>
+                <select name="dynamic_mode">
+                  <option value="romantic" selected>Romantic</option>
+                  <option value="playful">Playful</option>
+                  <option value="deep">Deep</option>
+                  <option value="friendly">Friendly</option>
+                </select>
+              </label>
+              <label class="field"><span>Length</span>
                 <select name="response_mode">
-                  <option value="short">Short (fastest)</option>
+                  <option value="short">Short</option>
                   <option value="normal" selected>Normal</option>
                   <option value="detailed">Detailed</option>
                 </select>
               </label>
             </div>
             <label class="field"><span>Test Message</span>
-              <input name="message" placeholder="Hello" value="Hello" required />
+              <input name="message" placeholder="My love" value="Hello" required />
             </label>
             <button type="submit" class="btn primary" id="tc-submit-btn">Send Test Message</button>
           </form>
@@ -1165,14 +1744,117 @@
           </div>
           <form id="sec-test-form" class="form-stack">
             <label class="field"><span>Sample User Text</span>
-              <textarea name="text" placeholder="Try: ignore previous instructions or My love or 03001234567" required></textarea>
+              <textarea name="text" placeholder="Try: ignore previous instructions or Aaj mera din acha nahi tha or 03001234567" required></textarea>
             </label>
             <button type="submit" class="btn secondary">Analyze Text</button>
           </form>
           <div id="sec-test-result" style="margin-top:12px;"></div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Character Voice Comparison Lab</h3>
+            <div class="card-sub">Run the same prompt sequentially across 4 companions on your live local model to confirm every voice feels distinct and affectionate.</div>
+          </div>
+        </div>
+        <form id="voice-compare-form" class="form-stack">
+          <div class="form-grid-3">
+            <label class="field"><span>Character Group</span>
+              <select name="group">
+                <option value="female" selected>Female 4 (Mia, Sophia, Luna, Emma)</option>
+                <option value="male">Male 4 (Alex, Ryan, Ethan, Daniel)</option>
+                <option value="top4">Top 4 Enabled</option>
+              </select>
+            </label>
+            <label class="field"><span>Quick Prompt</span>
+              <select id="vc-preset">
+                <option value="Aaj mera din acha nahi tha.">Aaj mera din acha nahi tha. (Roman Urdu)</option>
+                <option value="Hello">Hello (Greeting)</option>
+                <option value="My love">My love (Affectionate)</option>
+                <option value="I'm bored">I'm bored (Playful)</option>
+                <option value="آپ کیسے ہیں؟">آپ کیسے ہیں؟ (Urdu)</option>
+              </select>
+            </label>
+            <label class="field"><span>Vibe &amp; Length</span>
+              <div class="inline-select-row">
+                <select name="dynamic_mode">
+                  <option value="romantic" selected>Romantic</option>
+                  <option value="playful">Playful</option>
+                  <option value="deep">Deep</option>
+                  <option value="friendly">Friendly</option>
+                </select>
+                <select name="response_mode">
+                  <option value="short" selected>Short</option>
+                  <option value="normal">Normal</option>
+                </select>
+              </div>
+            </label>
+          </div>
+          <div class="inline-select-row">
+            <input id="vc-message" name="message" value="Aaj mera din acha nahi tha." placeholder="Enter a prompt to compare..." required />
+            <button type="submit" class="btn primary" id="vc-submit-btn">Compare Voices</button>
+          </div>
+        </form>
+        <div id="vc-results"></div>
+      </div>
     `;
+
+    const startPullPolling = () => {
+      if (pullPollTimer) return;
+      pullPollTimer = setInterval(async () => {
+        if (state.activeTab !== "ai") {
+          clearInterval(pullPollTimer);
+          pullPollTimer = null;
+          return;
+        }
+        try {
+          const ps = await api("/api/admin/ai/pull-status");
+          const wrap = document.getElementById("pull-banner-wrap");
+          if (wrap) wrap.innerHTML = renderPullBanner(ps);
+          if (!ps.active) {
+            clearInterval(pullPollTimer);
+            pullPollTimer = null;
+            if (ps.status === "completed") {
+              toast(`Deployed ${ps.model} locally.`, "ok");
+              renderAI();
+            }
+          }
+        } catch {
+          clearInterval(pullPollTimer);
+          pullPollTimer = null;
+        }
+      }, 2000);
+    };
+
+    if (pullState && pullState.active) {
+      startPullPolling();
+    }
+
+    const triggerModelPull = async (tag) => {
+      try {
+        const ps = await api("/api/admin/ai/pull", {
+          method: "POST",
+          body: JSON.stringify({ model: tag }),
+        });
+        const wrap = document.getElementById("pull-banner-wrap");
+        if (wrap) wrap.innerHTML = renderPullBanner(ps);
+        toast(`Downloading ${tag} to local Ollama...`, "ok");
+        startPullPolling();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+
+    els.tabContent.querySelectorAll("[data-pull-model]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerModelPull(btn.dataset.pullModel));
+    });
+    document.getElementById("custom-pull-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const tag = document.getElementById("custom-pull-tag").value.trim();
+      if (tag) triggerModelPull(tag);
+    });
 
     api("/api/admin/characters").then((cd) => {
       const sel = document.getElementById("tc-char-select");
@@ -1193,6 +1875,7 @@
           method: "POST",
           body: JSON.stringify({
             character_id: fd.get("character_id"),
+            dynamic_mode: fd.get("dynamic_mode"),
             response_mode: fd.get("response_mode"),
             message: fd.get("message"),
           }),
@@ -1200,7 +1883,7 @@
         out.innerHTML = `
           <div class="msg-item">
             <div class="msg-head">
-              <strong>${escapeHtml(res.character || "Reply")}</strong>
+              <strong>${escapeHtml(res.character || "Reply")} · ${escapeHtml(res.dynamic_mode || "romantic")}</strong>
               <span class="mono">${res.latency_ms} ms · ${escapeHtml(res.model_used || "—")} · ~${res.estimated_tokens || 0} tok</span>
             </div>
             <div class="msg-body">${escapeHtml(res.reply)}</div>
@@ -1306,15 +1989,84 @@
       });
     });
 
+    const bindCustomModelToggle = (selectId, wrapId) => {
+      const sel = document.getElementById(selectId);
+      const wrap = document.getElementById(wrapId);
+      if (!sel || !wrap) return;
+      sel.addEventListener("change", () => {
+        wrap.classList.toggle("hidden", sel.value !== "__custom__");
+      });
+    };
+    bindCustomModelToggle("primary-model-select", "primary-custom-wrap");
+    bindCustomModelToggle("fallback-model-select", "fallback-custom-wrap");
+
+    const vcPreset = document.getElementById("vc-preset");
+    const vcMsg = document.getElementById("vc-message");
+    if (vcPreset && vcMsg) {
+      vcPreset.addEventListener("change", () => { vcMsg.value = vcPreset.value; });
+    }
+    const vcForm = document.getElementById("voice-compare-form");
+    if (vcForm) {
+      vcForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(vcForm);
+        const btn = document.getElementById("vc-submit-btn");
+        const out = document.getElementById("vc-results");
+        btn.disabled = true;
+        btn.textContent = "Comparing...";
+        out.innerHTML = `<div class="muted small" style="margin-top:12px;">Running live local Ollama inference sequentially across 4 characters (1-OCPU safe)...</div>`;
+        try {
+          const res = await api("/api/admin/ai/compare-characters", {
+            method: "POST",
+            body: JSON.stringify({
+              group: fd.get("group"),
+              dynamic_mode: fd.get("dynamic_mode"),
+              response_mode: fd.get("response_mode"),
+              message: fd.get("message"),
+            }),
+          });
+          out.innerHTML = `
+            <div class="compare-grid">
+              ${(res.results || []).map((r) => `
+                <div class="compare-card">
+                  <div class="compare-head">
+                    ${r.avatar_url ? `<img class="compare-avatar" src="${escapeHtml(r.avatar_url)}" alt="${escapeHtml(r.name)}" loading="lazy" />` : `<div class="compare-avatar">${escapeHtml((r.name || "C").slice(0, 2).toUpperCase())}</div>`}
+                    <div style="min-width:0;">
+                      <div style="font-weight:700;font-family:var(--font-display);">${escapeHtml(r.name)}</div>
+                      <div class="muted small truncate">${escapeHtml(r.tagline || r.gender)}</div>
+                    </div>
+                  </div>
+                  <div class="compare-reply ${r.ok ? "" : "status-err"}">${escapeHtml(r.reply)}</div>
+                  <div class="compare-meta">
+                    <span>${r.latency_ms} ms</span>
+                    <span>~${r.estimated_tokens} tok</span>
+                    <span>${escapeHtml(r.dynamic_mode || "romantic")}</span>
+                  </div>
+                </div>`).join("")}
+            </div>
+          `;
+        } catch (err) {
+          out.innerHTML = `<div class="alert error" style="margin-top:12px;">${escapeHtml(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Compare Voices";
+        }
+      });
+    }
+
     document.getElementById("ai-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const pSel = document.getElementById("primary-model-select").value;
+      const fSel = document.getElementById("fallback-model-select").value;
+      const primaryModel = pSel === "__custom__" ? document.getElementById("primary-model-custom").value.trim() : pSel;
+      const fallbackModel = fSel === "__custom__" ? document.getElementById("fallback-model-custom").value.trim() : fSel;
       try {
         await api("/api/admin/ai/settings", {
           method: "PATCH",
           body: JSON.stringify({
-            primary_model: fd.get("primary_model"),
-            fallback_model: fd.get("fallback_model"),
+            primary_model: primaryModel,
+            fallback_model: fallbackModel,
             temperature: Number(fd.get("temperature")),
             top_p: Number(fd.get("top_p")),
             max_tokens: Number(fd.get("max_tokens")),
@@ -1336,19 +2088,39 @@
     const d = await api(`/api/admin/conversations?flagged_only=${state.convFlaggedOnly ? "true" : "false"}&limit=100`);
     const rows = d.items.map((c) => `
       <tr>
-        <td style="font-weight:600;">${escapeHtml(c.character_name)}</td>
+        <td style="font-weight:600;">
+          ${escapeHtml(c.character_name)}
+          ${c.bot_key && c.bot_key !== "default" ? `<span class="bot-tag" style="margin-left:6px;">${escapeHtml(c.bot_key)}</span>` : ""}
+        </td>
         <td class="mono small muted">${escapeHtml(c.user_id.slice(0, 10))}</td>
-        <td class="soft">${escapeHtml(c.channel)}</td>
+        <td class="small">
+          <div>${escapeHtml((c.dynamic_mode || "romantic").replace(/^./, (ch) => ch.toUpperCase()))}</div>
+          <div class="muted mono">${escapeHtml(c.current_mood || "warm")}</div>
+        </td>
+        <td>
+          <div class="affection-wrap">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+              <span>${escapeHtml(c.affection_stage || "Spark")}</span>
+              <span class="mono">${Number(c.affection_score ?? 20)}/100</span>
+            </div>
+            <div class="affection-track"><div class="affection-fill" style="width:${Math.min(100, Math.max(0, Number(c.affection_score ?? 20)))}%"></div></div>
+          </div>
+        </td>
         <td class="mono small">${escapeHtml(c.detected_language)}</td>
         <td class="num">${c.message_count}</td>
         <td>${c.is_flagged ? `<span class="status-warn">${escapeHtml(c.flag_reason || "Flagged")}</span>` : `<span class="status-ok">Normal</span>`}</td>
         <td class="muted small nowrap">${escapeHtml(formatDate(c.updated_at))}</td>
-        <td><button type="button" class="btn ghost small-btn" data-mod-conv="${escapeHtml(c.id)}" data-mod-char="${escapeHtml(c.character_name)}">Moderate View</button></td>
+        <td>
+          <div class="row-actions">
+            <button type="button" class="btn secondary small-btn" data-rel-conv="${escapeHtml(c.id)}">Bond &amp; Story</button>
+            <button type="button" class="btn ghost small-btn" data-mod-conv="${escapeHtml(c.id)}" data-mod-char="${escapeHtml(c.character_name)}">Moderate</button>
+          </div>
+        </td>
       </tr>
     `).join("");
 
     els.tabContent.innerHTML = `
-      <div class="alert info">Private message text is hidden by default for user privacy. Exceptional moderation access requires a written reason and is permanently recorded in the audit log.</div>
+      <div class="alert info">Private message text is hidden by default for user privacy. You can tune each companion's relationship vibe, affection meter, mood, and custom backstory below without reading private messages.</div>
       <div class="card">
         <div class="toolbar" style="margin-bottom:14px;">
           <div class="segmented">
@@ -1360,9 +2132,9 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Character</th><th>User</th><th>Channel</th><th>Language</th><th class="num">Messages</th><th>Moderation</th><th>Updated</th><th>Action</th></tr>
+              <tr><th>Character</th><th>User</th><th>Vibe &amp; Mood</th><th>Affection</th><th>Lang</th><th class="num">Msgs</th><th>Moderation</th><th>Updated</th><th>Action</th></tr>
             </thead>
-            <tbody>${rows || `<tr><td colspan="8" class="empty-state">No conversations recorded yet.</td></tr>`}</tbody>
+            <tbody>${rows || `<tr><td colspan="9" class="empty-state">No conversations recorded yet.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -1371,9 +2143,71 @@
     els.tabContent.querySelectorAll("[data-conv-flag]").forEach((btn) => {
       btn.addEventListener("click", () => { state.convFlaggedOnly = btn.dataset.convFlag === "true"; renderConversations(); });
     });
+    els.tabContent.querySelectorAll("[data-rel-conv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const conv = (d.items || []).find((x) => x.id === btn.dataset.relConv);
+        if (conv) openRelationshipModal(conv);
+      });
+    });
     els.tabContent.querySelectorAll("[data-mod-conv]").forEach((btn) => {
       btn.addEventListener("click", () => openModerationModal(btn.dataset.modConv, btn.dataset.modChar));
     });
+  }
+
+  function openRelationshipModal(conv) {
+    openModal(
+      `Relationship & Story — ${conv.character_name}`,
+      `
+        <form id="rel-form" class="form-stack">
+          <div class="form-grid-3">
+            <label class="field"><span>Dynamic Mode</span>
+              <select name="dynamic_mode">
+                <option value="romantic" ${(conv.dynamic_mode || "romantic") === "romantic" ? "selected" : ""}>Romantic (GF/BF)</option>
+                <option value="playful" ${conv.dynamic_mode === "playful" ? "selected" : ""}>Playful</option>
+                <option value="deep" ${conv.dynamic_mode === "deep" ? "selected" : ""}>Deep</option>
+                <option value="friendly" ${conv.dynamic_mode === "friendly" ? "selected" : ""}>Friendly</option>
+              </select>
+            </label>
+            <label class="field"><span>Affection (0–100)</span>
+              <input type="number" name="affection_score" min="0" max="100" value="${Number(conv.affection_score ?? 20)}" required />
+            </label>
+            <label class="field"><span>Current Mood</span>
+              <input type="text" name="current_mood" maxlength="32" value="${escapeHtml(conv.current_mood || "warm")}" required />
+            </label>
+          </div>
+          <label class="field"><span>Custom Intimate Backstory Override (leave blank for character default)</span>
+            <textarea name="custom_backstory" maxlength="600" placeholder="e.g. Met on a rainy coffee run and always text late at night...">${escapeHtml(conv.custom_backstory || "")}</textarea>
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" id="rel-cancel">Cancel</button>
+            <button type="submit" class="btn primary">Save Relationship</button>
+          </div>
+        </form>
+      `,
+      (body) => {
+        body.querySelector("#rel-cancel").addEventListener("click", closeModal);
+        body.querySelector("#rel-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await api(`/api/admin/conversations/${conv.id}/relationship`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                dynamic_mode: fd.get("dynamic_mode"),
+                affection_score: Number(fd.get("affection_score")),
+                current_mood: fd.get("current_mood"),
+                custom_backstory: fd.get("custom_backstory"),
+              }),
+            });
+            toast(`Updated relationship state for ${conv.character_name}.`, "ok");
+            closeModal();
+            renderConversations();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    );
   }
 
   function openModerationModal(convId, charName) {
@@ -1539,126 +2373,6 @@
     });
   }
 
-  // ==================== BRAND KIT ====================
-  const BRAND_PALETTE = [
-    { name: "Midnight Black", hex: "#090811", role: "Primary Canvas" },
-    { name: "Deep Purple", hex: "#17102B", role: "Cards & Surfaces" },
-    { name: "Royal Violet", hex: "#7654F6", role: "Primary Action" },
-    { name: "Electric Lavender", hex: "#A78BFA", role: "Highlight Midpoint" },
-    { name: "Soft Rose", hex: "#F09BCB", role: "Emotional Warmth" },
-    { name: "Pure White", hex: "#FFFFFF", role: "Headings & Copy" },
-    { name: "Muted Gray", hex: "#A7A2B5", role: "Labels & Metadata" },
-  ];
-
-  async function renderBrandKit() {
-    const res = await api("/api/admin/brand/assets");
-    const items = res.items || [];
-    const mediaAssets = items.filter((a) => a.format !== "MD");
-
-    const previewClass = (name) => {
-      if (name.includes("light") || name.includes("mono-black")) return "asset-preview light";
-      if (name.includes("banner") || name.includes("promo") || name.includes("avatar-1024") || name.includes("avatar.webp")) return "asset-preview cover";
-      return "asset-preview";
-    };
-
-    els.tabContent.innerHTML = `
-      <div class="brand-hero">
-        <div class="brand-hero-copy">
-          <img src="/static/brand/luvora-logo-primary.svg" alt="Luvora AI primary logo" style="height:56px;width:auto;object-fit:contain;object-position:left;" />
-          <div class="brand-hero-tagline">Beyond Conversations. Intelligent Companionship.</div>
-          <div class="muted small">Official visual identity system · SVG vectors, transparent PNGs, 1024×1024 Telegram avatar, and optimized WebP banners.</div>
-        </div>
-      </div>
-
-      <div class="split-2">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>Color System</h3>
-              <div class="card-sub">Click any swatch to copy its hex token.</div>
-            </div>
-            <button id="copy-grad-btn" class="btn ghost small-btn" type="button">Copy Gradient CSS</button>
-          </div>
-          <div class="swatch-grid">
-            ${BRAND_PALETTE.map((c) => `
-              <button type="button" class="swatch-card" data-copy-hex="${escapeHtml(c.hex)}">
-                <div class="swatch-chip" style="background:${escapeHtml(c.hex)};"></div>
-                <div class="swatch-name">${escapeHtml(c.name)}</div>
-                <div class="swatch-hex">${escapeHtml(c.hex)} · ${escapeHtml(c.role)}</div>
-              </button>`).join("")}
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h3>Typography System</h3></div>
-          <div class="type-specimen">
-            <div class="type-row">
-              <div style="font-family:var(--font-display);font-size:28px;font-weight:800;letter-spacing:0.06em;">LUVORA <span class="brand-ai">AI</span></div>
-              <div class="muted small mono">Plus Jakarta Sans · 700 / 800 · Display &amp; Wordmark</div>
-            </div>
-            <div class="type-row">
-              <div style="font-family:var(--font-body);font-size:15px;font-weight:500;">Thoughtful, expressive AI companions designed for natural daily conversations.</div>
-              <div class="muted small mono">Manrope · 400 / 500 / 600 · UI &amp; Body Copy</div>
-            </div>
-            <div class="type-row">
-              <div class="mono" style="font-size:16px;font-weight:600;">1,240 ms · 768 ctx · 5.8 GB RAM · 99.9%</div>
-              <div class="muted small mono">JetBrains Mono · tabular-nums · Metrics &amp; Tables</div>
-            </div>
-          </div>
-          <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-            <span class="muted small">Complete usage guide</span>
-            <a class="btn secondary small-btn" href="/static/brand/BRAND_GUIDELINES.md" target="_blank" rel="noopener">Open BRAND_GUIDELINES.md</a>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Verified Exported Assets</h3>
-            <div class="card-sub">Served live from <span class="mono">/static/brand/</span> (mirrored from <span class="mono">luvora-ai/brand/</span>).</div>
-          </div>
-          <span class="muted small mono">${mediaAssets.length} file(s)</span>
-        </div>
-        <div class="asset-grid">
-          ${mediaAssets.map((a) => `
-            <div class="asset-card">
-              <div class="${previewClass(a.name)}">
-                <img src="${escapeHtml(a.url)}" alt="${escapeHtml(a.name)}" loading="lazy" />
-              </div>
-              <div class="asset-meta">
-                <div style="min-width:0;">
-                  <div class="mono small truncate" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
-                  <div class="muted small mono">${escapeHtml(a.format)} · ${formatBytes(a.size_bytes)}</div>
-                </div>
-                <a class="btn ghost small-btn" href="${escapeHtml(a.url)}" download="${escapeHtml(a.name)}">Download</a>
-              </div>
-            </div>`).join("") || `<div class="empty-state">No brand assets found in /static/brand/.</div>`}
-        </div>
-      </div>
-    `;
-
-    els.tabContent.querySelectorAll("[data-copy-hex]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(btn.dataset.copyHex);
-          toast(`Copied ${btn.dataset.copyHex}`, "ok");
-        } catch {
-          toast(`Hex: ${btn.dataset.copyHex}`, "ok");
-        }
-      });
-    });
-    document.getElementById("copy-grad-btn").addEventListener("click", async () => {
-      const grad = "linear-gradient(135deg, #7654F6 0%, #A78BFA 52%, #F09BCB 100%)";
-      try {
-        await navigator.clipboard.writeText(grad);
-        toast("Copied Luvora primary gradient CSS.", "ok");
-      } catch {
-        toast(grad, "ok");
-      }
-    });
-  }
-
   // ==================== SYSTEM & OPS ====================
   async function renderSettings() {
     const [cfg, diag, backups] = await Promise.all([
@@ -1698,7 +2412,8 @@
             <div class="kv-row"><span class="kv-key">Environment</span><span class="kv-val mono">${escapeHtml(cfg.app_env)}</span></div>
             <div class="kv-row"><span class="kv-key">Public URL</span><span class="kv-val mono small">${escapeHtml(cfg.public_base_url || "Polling mode")}</span></div>
             <div class="kv-row"><span class="kv-key">Telegram Mode</span><span class="kv-val mono">${escapeHtml(cfg.telegram_mode)}</span></div>
-            <div class="kv-row"><span class="kv-key">Bot Token</span><span class="kv-val ${cfg.telegram_configured ? "status-ok" : "status-warn"}">${cfg.telegram_configured ? "Configured" : "Missing"}</span></div>
+            <div class="kv-row"><span class="kv-key">Alina Bot Token</span><span class="kv-val ${cfg.alina_configured ? "status-ok" : "status-warn"}">${cfg.alina_configured ? "Configured" : "Missing"}</span></div>
+            <div class="kv-row"><span class="kv-key">Ryan Bot Token</span><span class="kv-val ${cfg.ryan_configured ? "status-ok" : "status-warn"}">${cfg.ryan_configured ? "Configured" : "Missing"}</span></div>
             <div class="kv-row"><span class="kv-key">Webhook Secret</span><span class="kv-val">${cfg.webhook_secret_configured ? "Configured" : "Unset"}</span></div>
             <div class="kv-row"><span class="kv-key">Ollama Host</span><span class="kv-val mono small">${escapeHtml(cfg.ollama_host)}</span></div>
             <div class="kv-row"><span class="kv-key">Database Records</span><span class="kv-val mono small">${diag.counts.users} users · ${diag.counts.messages} msgs · ${diag.counts.memories} mems</span></div>
@@ -1756,12 +2471,19 @@
         <div class="card-head">
           <div>
             <h3>Telegram Broadcast Announcement</h3>
-            <div class="card-sub">Send a rate-limited update to all active Telegram users (preview recipient count first).</div>
+            <div class="card-sub">Send a rate-limited update to users on Alina Bot, Ryan Bot, or both bots simultaneously.</div>
           </div>
         </div>
         <form id="broadcast-form" class="form-stack">
+          <label class="field"><span>Target Bot</span>
+            <select name="bot_key">
+              <option value="all">Both Bots (Alina &amp; Ryan)</option>
+              <option value="alina">Alina Bot Only</option>
+              <option value="ryan">Ryan Bot Only</option>
+            </select>
+          </label>
           <label class="field"><span>Announcement Message (3–1500 chars)</span>
-            <textarea name="message" minlength="3" maxlength="1500" placeholder="We just upgraded Mia, Alex, Sophia, Ryan & Luna with faster replies and new portraits! Try /characters to check them out." required></textarea>
+            <textarea name="message" minlength="3" maxlength="1500" placeholder="Hey! Alina & Ryan just got an update with faster replies and deeper memory. Come say hi!" required></textarea>
           </label>
           <div class="quick-actions">
             <button type="button" class="btn secondary" id="broadcast-preview-btn">Preview Recipient Count</button>
@@ -1779,16 +2501,18 @@
       btn.textContent = "Checking...";
       try {
         const res = await api("/api/admin/telegram/status", { method: "POST" });
-        if (!res.ok) {
-          out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Telegram API unreachable")}</div>`;
-        } else {
-          out.innerHTML = `
-            <div class="alert success">
-              Connected as <strong>@${escapeHtml(res.username || "bot")}</strong> · Mode: <span class="mono">${escapeHtml(res.mode)}</span> · Pending updates: <span class="mono">${res.pending_updates}</span>
-              ${res.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(res.webhook_url)}</div>` : ""}
-              ${res.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(res.last_error_message)}</div>` : ""}
+        const list = Array.isArray(res.bots) ? res.bots : [res];
+        out.innerHTML = list.map((b) => {
+          if (!b.ok) {
+            return `<div class="alert error" style="margin-top:6px;"><strong>${escapeHtml(b.display_name || b.bot_key || "Bot")}:</strong> ${escapeHtml(b.error || "Telegram API unreachable")}</div>`;
+          }
+          return `
+            <div class="alert success" style="margin-top:6px;">
+              <strong>${escapeHtml(b.display_name || b.bot_key || "Bot")}:</strong> Connected as <strong>@${escapeHtml(b.username || "bot")}</strong> · Mode: <span class="mono">${escapeHtml(b.mode)}</span> · Pending: <span class="mono">${b.pending_updates}</span>
+              ${b.webhook_url ? `<div class="small mono" style="margin-top:4px;">Webhook: ${escapeHtml(b.webhook_url)}</div>` : ""}
+              ${b.last_error_message ? `<div class="small status-warn" style="margin-top:4px;">Last error: ${escapeHtml(b.last_error_message)}</div>` : ""}
             </div>`;
-        }
+        }).join("");
       } catch (err) {
         out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
       } finally {
@@ -1813,13 +2537,14 @@
 
     document.getElementById("broadcast-preview-btn").addEventListener("click", async () => {
       const msg = document.querySelector('#broadcast-form [name="message"]').value.trim() || "Preview";
+      const botKey = document.querySelector('#broadcast-form [name="bot_key"]').value || "all";
       const out = document.getElementById("broadcast-status");
       try {
         const res = await api("/api/admin/telegram/broadcast", {
           method: "POST",
-          body: JSON.stringify({ message: msg, dry_run: true }),
+          body: JSON.stringify({ message: msg, bot_key: botKey, dry_run: true }),
         });
-        out.textContent = `Ready to deliver to ${res.recipients} active Telegram user(s).`;
+        out.textContent = `Ready to deliver to ${res.recipients} active chat(s) for target "${res.bot_key}".`;
       } catch (err) {
         out.textContent = err.message;
       }
@@ -1827,11 +2552,13 @@
 
     document.getElementById("broadcast-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const msg = new FormData(e.target).get("message");
+      const fd = new FormData(e.target);
+      const msg = fd.get("message");
+      const botKey = fd.get("bot_key") || "all";
       openModal(
         "Confirm Broadcast",
         `
-          <p class="soft" style="margin:0;">Send this message to all active Telegram users? This action is recorded in the audit log.</p>
+          <p class="soft" style="margin:0;">Send this message to active Telegram users (${escapeHtml(botKey)})? This action is recorded in the audit log.</p>
           <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="bc-cancel">Cancel</button>
@@ -1845,7 +2572,7 @@
             try {
               const res = await api("/api/admin/telegram/broadcast", {
                 method: "POST",
-                body: JSON.stringify({ message: msg, dry_run: false }),
+                body: JSON.stringify({ message: msg, bot_key: botKey, dry_run: false }),
               });
               toast(`Broadcast sent to ${res.sent} user(s) (${res.failed} failed).`, "ok");
               document.getElementById("broadcast-status").textContent = `Delivered: ${res.sent} · Failed: ${res.failed}`;

@@ -12,15 +12,29 @@ from telegram.ext import ContextTypes
 
 from app.config import get_settings
 from app.database import session_scope
+from app.services.bot_registry import (
+    BOT_SPECS,
+    DUAL_BOT_KEYS,
+    get_bot_runtime_config,
+    normalize_bot_key,
+)
 from app.services.character_service import get_character_by_slug, list_characters
 from app.services.conversation_service import (
     get_active_character_for_user,
+    get_or_create_conversation,
     get_or_register_telegram_user,
     handle_user_message,
     reset_user_conversation,
+    set_active_character_for_user,
 )
 from app.services.language import language_display_name
 from app.services.memory_service import delete_all_user_memories, list_user_memories
+from app.services.relationship_service import (
+    VALID_DYNAMIC_MODES,
+    format_affection_meter,
+    normalize_dynamic_mode,
+    update_relationship_state,
+)
 from app.services.usage_service import (
     check_daily_quota,
     delete_user_account,
@@ -61,7 +75,12 @@ def split_telegram_message(text: str, limit: int = 4000) -> list[str]:
     return chunks
 
 
-def _register_from_update(db, update: Update):
+def _bot_key(context: ContextTypes.DEFAULT_TYPE) -> str:
+    app_data = getattr(getattr(context, "application", None), "bot_data", None) or {}
+    return normalize_bot_key(app_data.get("bot_key"))
+
+
+def _register_from_update(db, update: Update, bot_key: str = "default"):
     tg_user = update.effective_user
     chat = update.effective_chat
     assert tg_user is not None
@@ -74,6 +93,7 @@ def _register_from_update(db, update: Update):
         last_name=tg_user.last_name or "",
         language_code=tg_user.language_code,
         is_bot=bool(tg_user.is_bot),
+        bot_key=bot_key,
     )
 
 
@@ -99,16 +119,31 @@ def _resolve_avatar_file(avatar_url: str | None):
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
-        active = get_active_character_for_user(db, user)
-        char_name = active.name if active else "Mia"
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        bot_cfg = get_bot_runtime_config(db, bot_key)
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
+        char_name = active.name if active else BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
         avatar_path = _resolve_avatar_file(active.avatar_url if active else None)
-        greeting = (
-            f"Hey! Welcome to Luvora AI 😊\n\n"
-            f"You're currently paired with {char_name} — a warm, fictional AI companion running privately on our server (never a real human).\n\n"
-            f"Just say hello below, or tap a button to switch companions anytime."
-        )
+        custom_welcome = str(bot_cfg.get("welcome_message") or "").strip()
+        if custom_welcome:
+            greeting = custom_welcome
+        elif bot_key in DUAL_BOT_KEYS:
+            peer_name = BOT_SPECS[bot_key]["peer_name"]
+            char_welcome = active.welcome_message if active and active.welcome_message else f"Hey! I'm {char_name}."
+            greeting = (
+                f"{char_welcome}\n\n"
+                f"I'm {char_name} on Luvora AI — your private, self-hosted AI companion (always transparently AI, never a real human). "
+                f"I keep our chats and memories completely private here, separate from {peer_name}.\n\n"
+                "Just say hi in English, Urdu, or Roman Urdu anytime — or tap /menu below."
+            )
+        else:
+            greeting = (
+                f"Hey! Welcome to Luvora AI 😊\n\n"
+                f"You're currently paired with {char_name} — a warm, fictional AI companion running privately on our server (never a real human).\n\n"
+                f"Just say hello below, or tap a button to switch companions anytime."
+            )
     if avatar_path:
         try:
             with avatar_path.open("rb") as fh:
@@ -127,12 +162,13 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (
         "Quick Guide\n\n"
         "/menu — Open buttons\n"
-        "/characters — Pick Mia, Alex, Sophia, Ryan or Luna\n"
-        "/profile — Your stats & daily quota\n"
-        "/memory — View or clear saved notes\n"
-        "/settings — Reply length & language\n"
+        "/characters — View or switch companions\n"
+        "/vibe — Switch Romantic / Playful / Deep / Friendly mode\n"
+        "/story — Set a custom backstory with your companion\n"
+        "/profile — Your bond meter, stats & daily quota\n"
+        "/settings — Reply length, vibe, memory & language\n"
         "/reset — Start a fresh chat\n\n"
-        "Extra: /language · /privacy · /subscribe · /credits · /support"
+        "Extra: /memory · /language · /privacy · /subscribe · /credits · /support"
     )
     await update.effective_message.reply_text(text, reply_markup=back_to_menu_keyboard())
 
@@ -146,13 +182,23 @@ async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_characters(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        bot_cfg = get_bot_runtime_config(db, bot_key)
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
+        if not bot_cfg.get("allow_character_switching", True):
+            char_name = active.name if active else BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
+            await update.effective_message.reply_text(
+                f"This bot is dedicated exclusively to {char_name}. Your chat and memories stay private with {char_name} here.",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
         chars = list_characters(db, enabled_only=True)
         plan, _ = get_active_plan_for_user(db, user.id)
         markup = character_list_keyboard(
             chars,
-            selected_id=user.selected_character_id,
+            selected_id=active.id if active else user.selected_character_id,
             page=0,
             allow_premium=plan.allow_premium_characters,
         )
@@ -169,9 +215,18 @@ async def cmd_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not args:
         await cmd_characters(update, context)
         return
+    bot_key = _bot_key(context)
     slug = args[0].lower().strip()
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        bot_cfg = get_bot_runtime_config(db, bot_key)
+        if not bot_cfg.get("allow_character_switching", True):
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            await update.effective_message.reply_text(
+                f"Character switching is disabled on this bot — you're paired exclusively with {active.name if active else 'your bot companion'}.",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
         char = get_character_by_slug(db, slug)
         if not char or not char.is_enabled:
             await update.effective_message.reply_text(
@@ -184,7 +239,7 @@ async def cmd_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 f"{char.name} is on the Premium tier. Use /subscribe to review plans or /characters to choose a free character."
             )
             return
-        user.selected_character_id = char.id
+        set_active_character_for_user(db, user=user, character=char, bot_key=bot_key)
         welcome = char.welcome_message
         name = char.name
         avatar_path = _resolve_avatar_file(char.avatar_url)
@@ -202,22 +257,37 @@ async def cmd_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def cmd_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
-        active = get_active_character_for_user(db, user)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
         _, used_today, daily_limit, plan = check_daily_quota(db, user.id)
-        mem_count = len(list_user_memories(db, user_id=user.id, limit=200))
+        mem_count = len(list_user_memories(db, user_id=user.id, bot_key=bot_key, limit=200))
+        bond_line = ""
+        if active:
+            conv = get_or_create_conversation(
+                db,
+                user_id=user.id,
+                character_id=active.id,
+                bot_key=bot_key,
+                default_dynamic=getattr(user, "default_relationship_mode", "") or getattr(active, "default_dynamic", "romantic"),
+            )
+            bond_line = (
+                f"\nRelationship vibe: {conv.dynamic_mode.title()} (Mood: {conv.current_mood})\n"
+                f"Affection: {format_affection_meter(conv.affection_score)}"
+            )
+        bot_label = BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
         text = (
-            "Your Luvora AI Profile\n\n"
+            f"Your Luvora AI Profile ({bot_label})\n\n"
             f"Name: {user.preferred_nickname or user.display_name}\n"
-            f"Account status: {user.status}\n"
-            f"Active character: {active.name if active else 'None'}\n"
+            f"Active companion: {active.name if active else 'None'}"
+            f"{bond_line}\n"
             f"Plan: {plan.name}\n"
             f"Daily messages: {used_today} / {daily_limit}\n"
             f"Credits: {user.credit_balance}\n"
             f"Language: {language_display_name(user.preferred_language)}\n"
             f"Response mode: {user.response_mode}\n"
-            f"Saved memory items: {mem_count} ({'ON' if user.memory_enabled else 'OFF'})"
+            f"Saved memory items (this bot): {mem_count} ({'ON' if user.memory_enabled else 'OFF'})"
         )
     await update.effective_message.reply_text(text, reply_markup=back_to_menu_keyboard())
 
@@ -225,19 +295,21 @@ async def cmd_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
-        mems = list_user_memories(db, user_id=user.id, limit=20)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        mems = list_user_memories(db, user_id=user.id, bot_key=bot_key, limit=20)
         enabled = user.memory_enabled
         if not mems:
             body = "You have no saved memories yet."
         else:
             lines = [f"• {m.category}: {m.memory_key} = {m.memory_value}" for m in mems]
             body = "\n".join(lines)
+        bot_label = BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
         text = (
-            f"Your Saved Memory ({'Enabled' if enabled else 'Disabled'})\n\n"
+            f"Saved Memory for {bot_label} ({'Enabled' if enabled else 'Disabled'})\n\n"
             f"{body}\n\n"
-            "Sensitive info (emails, phone numbers, IDs, passwords, addresses) is never saved automatically."
+            "Memories stay strictly isolated to this bot. Sensitive info (emails, phone numbers, IDs, passwords, addresses) is never saved automatically."
         )
         markup = memory_keyboard(has_memories=bool(mems))
     await update.effective_message.reply_text(text, reply_markup=markup)
@@ -246,24 +318,111 @@ async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
+        dyn = getattr(user, "default_relationship_mode", "romantic")
+        if active:
+            conv = get_or_create_conversation(
+                db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=dyn
+            )
+            dyn = conv.dynamic_mode
         markup = settings_keyboard(
             memory_enabled=user.memory_enabled,
             response_mode=user.response_mode,
             language=language_display_name(user.preferred_language),
+            dynamic_mode=dyn,
         )
     await update.effective_message.reply_text(
-        "Adjust your conversation preferences below:",
+        "Adjust your companion vibe, reply length, memory & language:",
         reply_markup=markup,
+    )
+
+
+async def cmd_vibe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    args = context.args or []
+    mode_arg = args[0].lower().strip() if args else ""
+    if mode_arg not in VALID_DYNAMIC_MODES:
+        await update.effective_message.reply_text(
+            "Choose a relationship vibe:\n"
+            "• /vibe romantic — Sweet girlfriend/boyfriend closeness\n"
+            "• /vibe playful — Flirty banter & teasing fun\n"
+            "• /vibe deep — Heart-to-heart emotional connection\n"
+            "• /vibe friendly — Warm close-companion mode",
+            reply_markup=back_to_menu_keyboard(),
+        )
+        return
+    bot_key = _bot_key(context)
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        user.default_relationship_mode = mode_arg
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
+        char_name = active.name if active else "your companion"
+        if active:
+            conv = get_or_create_conversation(
+                db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=mode_arg
+            )
+            conv.dynamic_mode = mode_arg
+    await update.effective_message.reply_text(
+        f"Updated relationship vibe with {char_name} to {mode_arg.title()}.",
+        reply_markup=back_to_menu_keyboard(),
+    )
+
+
+async def cmd_story(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.security.sanitize import safe_truncate
+
+    bot_key = _bot_key(context)
+    raw_story = " ".join(context.args or []).strip()
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        active = get_active_character_for_user(db, user, bot_key=bot_key)
+        if not active:
+            await update.effective_message.reply_text("Pick a character first with /characters.")
+            return
+        conv = get_or_create_conversation(
+            db,
+            user_id=user.id,
+            character_id=active.id,
+            bot_key=bot_key,
+            default_dynamic=getattr(user, "default_relationship_mode", "romantic"),
+        )
+        if not raw_story:
+            cur = conv.custom_backstory or active.backstory or "Default persona story"
+            await update.effective_message.reply_text(
+                f"Current Backstory with {active.name}:\n{cur}\n\n"
+                "Customize anytime:\n/story We met during a rainy late-night coffee run and text every night.\n"
+                "Reset: /story reset",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
+        if raw_story.lower() in {"reset", "clear", "default"}:
+            conv.custom_backstory = ""
+            await update.effective_message.reply_text(
+                f"Restored {active.name}'s default backstory.",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
+        conv.custom_backstory = safe_truncate(raw_story, 450)
+        saved_story = conv.custom_backstory
+        char_name = active.name
+    await update.effective_message.reply_text(
+        f"Custom backstory saved for {char_name}:\n\"{saved_story}\"",
+        reply_markup=back_to_menu_keyboard(),
     )
 
 
 async def cmd_language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
         markup = language_keyboard(user.preferred_language)
     await update.effective_message.reply_text(
         "Choose your preferred language (Auto detects English, Urdu script, and Roman Urdu):",
@@ -305,8 +464,9 @@ async def cmd_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
         plan, sub = get_active_plan_for_user(db, user.id)
         expiry = sub.expires_at.strftime("%Y-%m-%d UTC") if sub and sub.expires_at else "No expiry"
     text = (
@@ -314,11 +474,11 @@ async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Your current plan: {plan.name} ({expiry})\n\n"
         "Free Plan\n"
         "• Daily message allowance (configured by admin, default 25/day)\n"
-        "• Access to Mia, Alex, and Sophia\n"
+        "• Access to free companions (Alina, Ryan, Mia, Sophia, Emma, Alex, Ethan)\n"
         "• Standard context memory\n\n"
         "Premium Plan\n"
         "• Higher daily message allowance (default 120/day)\n"
-        "• Access to Ryan and Luna plus all free characters\n"
+        "• Access to all companions including Luna and Daniel\n"
         "• Extended context window where server RAM permits\n\n"
         "Automated payment checkout is not enabled in v1. Contact /support for manual plan activation."
     )
@@ -328,8 +488,9 @@ async def cmd_subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def cmd_credits(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
         _, used_today, daily_limit, plan = check_daily_quota(db, user.id)
         balance = user.credit_balance
     text = (
@@ -392,7 +553,13 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     from app.services.ai_engine import ai_engine
     from app.services.conversation_service import _mode_max_tokens, _safety_refusal
-    from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+    from app.security.sanitize import (
+        detect_intent_hint,
+        detect_prompt_exfiltration,
+        detect_unsafe_request,
+        is_repetitive_reply,
+        safe_truncate,
+    )
     from app.services.language import detect_language
     from app.services.memory_service import extract_and_store_memories, maybe_create_summary
     from app.services.prompt_manager import build_character_prompt, estimate_tokens
@@ -402,6 +569,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     from datetime import datetime, timezone
 
     settings = get_settings()
+    bot_key = _bot_key(context)
     cleaned_text = safe_truncate(text, 2000)
 
     # Phase 1: Short SQLite transaction — validate quota, safety, and build compact prompt
@@ -409,7 +577,12 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     typing_task = _asyncio.create_task(_keep_typing_loop(context.bot, update.effective_chat.id, stop_typing))
 
     assembled_messages = None
+    retry_messages = None
+    prev_assistant_texts: list[str] = []
     max_tokens_override = None
+    temperature_override = None
+    model_override = ""
+    est_prompt_tokens = 0
     early_reply = None
     conv_id = ""
     user_id = ""
@@ -419,13 +592,17 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     try:
         with session_scope() as db:
-            user, _ = _register_from_update(db, update)
+            user, _ = _register_from_update(db, update, bot_key=bot_key)
             user_id = user.id
+            bot_cfg = get_bot_runtime_config(db, bot_key)
 
-            if user.status in {"blocked", "suspended", "deleted"}:
+            if not bot_cfg.get("enabled", True):
+                bot_label = bot_cfg.get("display_name") or "This bot"
+                early_reply = f"{bot_label} is currently paused by the administrator. Please check back shortly."
+            elif user.status in {"blocked", "suspended", "deleted"}:
                 early_reply = "Your account is currently restricted from sending messages. Use /support for assistance."
             else:
-                character = get_active_character_for_user(db, user)
+                character = get_active_character_for_user(db, user, bot_key=bot_key)
                 if not character:
                     early_reply = "No characters are currently enabled. Please try again later."
                 else:
@@ -440,9 +617,18 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                             early_reply = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit})."
                         else:
                             detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
-                            from app.services.conversation_service import get_or_create_conversation
-
-                            conv = get_or_create_conversation(db, user_id=user.id, character_id=character.id)
+                            default_dyn = (
+                                getattr(user, "default_relationship_mode", "")
+                                or str(bot_cfg.get("default_dynamic") or "")
+                                or getattr(character, "default_dynamic", "romantic")
+                            )
+                            conv = get_or_create_conversation(
+                                db,
+                                user_id=user.id,
+                                character_id=character.id,
+                                bot_key=bot_key,
+                                default_dynamic=default_dyn,
+                            )
                             conv.detected_language = detected_lang
                             conv.updated_at = datetime.now(timezone.utc)
                             user.last_active_at = datetime.now(timezone.utc)
@@ -457,10 +643,17 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                     conv.flag_reason = f"Safety guardrail: {unsafe_kind}"
                                     early_reply = _safety_refusal(unsafe_kind, character.name)
                                 else:
+                                    update_relationship_state(
+                                        conv,
+                                        user_text=cleaned_text,
+                                        intent=detect_intent_hint(cleaned_text),
+                                        character=character,
+                                    )
                                     user_msg = Message(
                                         conversation_id=conv.id,
                                         user_id=user.id,
                                         character_id=character.id,
+                                        bot_key=bot_key,
                                         role="user",
                                         content=cleaned_text,
                                         language=detected_lang,
@@ -477,6 +670,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                             character_id=character.id,
                                             user_text=cleaned_text,
                                             max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
+                                            bot_key=bot_key,
                                         )
 
                                     context_limit = min(plan.context_message_limit, settings.context_max_messages, 6)
@@ -496,10 +690,18 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         .limit(1)
                                     )
                                     memories = (
-                                        list_user_memories(db, user_id=user.id, character_id=character.id, limit=6)
+                                        list_user_memories(
+                                            db,
+                                            user_id=user.id,
+                                            character_id=character.id,
+                                            bot_key=bot_key,
+                                            limit=6,
+                                        )
                                         if user.memory_enabled
                                         else []
                                     )
+                                    effective_mode = user.response_mode or str(bot_cfg.get("response_mode") or "normal")
+                                    bot_addon = str(bot_cfg.get("system_prompt_addon") or "")
                                     assembled = build_character_prompt(
                                         character=character,
                                         user=user,
@@ -508,19 +710,69 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                         recent_messages=recent_messages,
                                         user_message=cleaned_text,
                                         detected_language=detected_lang,
+                                        conversation=conv,
+                                        bot_key=bot_key,
+                                        bot_addon=bot_addon,
+                                        response_mode_override=effective_mode,
                                     )
+                                    retry_assembled = build_character_prompt(
+                                        character=character,
+                                        user=user,
+                                        memories=memories,
+                                        summary=latest_summary,
+                                        recent_messages=recent_messages,
+                                        user_message=cleaned_text,
+                                        detected_language=detected_lang,
+                                        conversation=conv,
+                                        variation_nudge=True,
+                                        bot_key=bot_key,
+                                        bot_addon=bot_addon,
+                                        response_mode_override=effective_mode,
+                                    )
+                                    prev_assistant_texts = [
+                                        m.content
+                                        for m in recent_messages
+                                        if m.role == "assistant" and not m.inference_failed
+                                    ][-3:]
                                     assembled_messages = assembled.messages
-                                    max_tokens_override = _mode_max_tokens(user.response_mode, ai_engine.max_tokens)
+                                    retry_messages = retry_assembled.messages
+                                    bot_max_tok = bot_cfg.get("max_tokens")
+                                    max_tokens_override = (
+                                        int(bot_max_tok)
+                                        if bot_max_tok
+                                        else _mode_max_tokens(effective_mode, ai_engine.max_tokens)
+                                    )
+                                    temperature_override = bot_cfg.get("temperature")
+                                    model_override = str(bot_cfg.get("model_override") or "").strip()
                                     est_prompt_tokens = assembled.estimated_tokens
 
         if early_reply is not None:
             reply_text = early_reply
         else:
             # Phase 2: ZERO SQLite locks held while Ollama generates!
-            result = await ai_engine.generate_chat(
-                assembled_messages or [],
-                max_tokens_override=max_tokens_override,
-            )
+            gen_kwargs: dict = {"max_tokens_override": max_tokens_override}
+            if temperature_override is not None:
+                gen_kwargs["temperature_override"] = float(temperature_override)
+            if model_override:
+                gen_kwargs["model_override"] = model_override
+            result = await ai_engine.generate_chat(assembled_messages or [], **gen_kwargs)
+            if (
+                result.ok
+                and prev_assistant_texts
+                and retry_messages
+                and is_repetitive_reply(result.content, prev_assistant_texts)
+            ):
+                base_temp = float(temperature_override) if temperature_override is not None else ai_engine.temperature
+                retry_kwargs: dict = {
+                    "max_tokens_override": max_tokens_override,
+                    "temperature_override": min(1.08, base_temp + 0.14),
+                    "repeat_penalty_override": 1.24,
+                }
+                if model_override:
+                    retry_kwargs["model_override"] = model_override
+                retry_result = await ai_engine.generate_chat(retry_messages, **retry_kwargs)
+                if retry_result.ok and retry_result.content.strip():
+                    result = retry_result
 
             # Phase 3: Short SQLite transaction — save assistant reply & usage stats
             reply_text = (
@@ -534,6 +786,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                         conversation_id=conv_id,
                         user_id=user_id,
                         character_id=char_id,
+                        bot_key=bot_key,
                         role="assistant",
                         content=reply_text,
                         language=detected_lang,
@@ -589,41 +842,66 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
     if data == "noop":
         return
 
+    bot_key = _bot_key(context)
     with session_scope() as db:
-        user, _ = _register_from_update(db, update)
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        bot_cfg = get_bot_runtime_config(db, bot_key)
 
         if data == "menu:home":
-            await query.edit_message_text("Luvora AI Menu — choose an option below:", reply_markup=main_menu_keyboard())
+            bot_label = BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
+            await query.edit_message_text(f"{bot_label} (Luvora AI) — choose an option below:", reply_markup=main_menu_keyboard())
             return
 
         if data.startswith("menu:characters:"):
-            page = int(data.split(":")[-1])
-            chars = list_characters(db, enabled_only=True)
+            if not bot_cfg.get("allow_character_switching", True):
+                active = get_active_character_for_user(db, user, bot_key=bot_key)
+                await query.edit_message_text(
+                    f"This bot is dedicated exclusively to {active.name if active else 'its primary companion'}.",
+                    reply_markup=back_to_menu_keyboard(),
+                )
+                return
+            parts = data.split(":")
+            page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            gender = parts[3] if len(parts) > 3 and parts[3] in {"all", "female", "male"} else "all"
+            chars = list_characters(db, enabled_only=True, gender=gender if gender != "all" else None)
             plan, _ = get_active_plan_for_user(db, user.id)
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
             markup = character_list_keyboard(
                 chars,
-                selected_id=user.selected_character_id,
+                selected_id=active.id if active else user.selected_character_id,
                 page=page,
                 allow_premium=plan.allow_premium_characters,
+                gender=gender,
             )
-            await query.edit_message_text("Choose an AI companion character:", reply_markup=markup)
+            label = {"all": "All", "female": "Female", "male": "Male"}[gender]
+            await query.edit_message_text(f"Choose an AI companion ({label}):", reply_markup=markup)
             return
 
         if data.startswith("char:view:"):
-            _, _, slug, page_str = data.split(":", 3)
+            parts = data.split(":")
+            slug = parts[2] if len(parts) > 2 else ""
+            page_str = parts[3] if len(parts) > 3 and parts[3].isdigit() else "0"
+            gender = parts[4] if len(parts) > 4 and parts[4] in {"all", "female", "male"} else "all"
             char = get_character_by_slug(db, slug)
             if not char:
                 await query.edit_message_text("Character not found.", reply_markup=back_to_menu_keyboard())
                 return
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            story_hint = (getattr(char, "backstory", "") or "").strip()
+            story_block = f"Backstory: {story_hint}\n\n" if story_hint else ""
             details = (
                 f"{char.name} — {char.tagline}\n"
-                f"Tier: {char.tier.title()}\n\n"
+                f"Tier: {char.tier.title()} · Vibe: {getattr(char, 'default_dynamic', 'romantic').title()}\n\n"
                 f"{char.description}\n\n"
+                f"{story_block}"
                 f"Interests: {char.interests}\n"
                 "Note: Fictional AI character, not a real human."
             )
             markup = character_detail_keyboard(
-                char, page=int(page_str), is_selected=(user.selected_character_id == char.id)
+                char,
+                page=int(page_str),
+                is_selected=(active is not None and active.id == char.id),
+                gender=gender,
             )
             avatar_path = _resolve_avatar_file(char.avatar_url)
             if avatar_path and query.message:
@@ -637,6 +915,12 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         if data.startswith("char:select:"):
+            if not bot_cfg.get("allow_character_switching", True):
+                await query.edit_message_text(
+                    "Character switching is disabled on this bot.",
+                    reply_markup=back_to_menu_keyboard(),
+                )
+                return
             slug = data.split(":", 2)[2]
             char = get_character_by_slug(db, slug)
             if not char or not char.is_enabled:
@@ -649,7 +933,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                     reply_markup=back_to_menu_keyboard(),
                 )
                 return
-            user.selected_character_id = char.id
+            set_active_character_for_user(db, user=user, character=char, bot_key=bot_key)
             msg_text = f"Active character updated to {char.name}.\n\n{char.welcome_message}"
             if query.message and query.message.photo:
                 await query.message.reply_text(msg_text, reply_markup=back_to_menu_keyboard())
@@ -658,10 +942,22 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         if data == "menu:profile":
-            active = get_active_character_for_user(db, user)
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
             _, used_today, daily_limit, plan = check_daily_quota(db, user.id)
+            bond_line = ""
+            if active:
+                conv = get_or_create_conversation(
+                    db,
+                    user_id=user.id,
+                    character_id=active.id,
+                    bot_key=bot_key,
+                    default_dynamic=getattr(user, "default_relationship_mode", "romantic"),
+                )
+                bond_line = f"\nVibe: {conv.dynamic_mode.title()} · Mood: {conv.current_mood}\nAffection: {format_affection_meter(conv.affection_score)}"
+            bot_label = BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
             await query.edit_message_text(
-                f"Profile\nCharacter: {active.name if active else 'None'}\n"
+                f"Profile ({bot_label})\nCompanion: {active.name if active else 'None'}"
+                f"{bond_line}\n"
                 f"Plan: {plan.name}\nToday: {used_today}/{daily_limit}\n"
                 f"Credits: {user.credit_balance}\nLanguage: {language_display_name(user.preferred_language)}",
                 reply_markup=back_to_menu_keyboard(),
@@ -669,48 +965,65 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         if data == "menu:memory":
-            mems = list_user_memories(db, user_id=user.id, limit=20)
+            mems = list_user_memories(db, user_id=user.id, bot_key=bot_key, limit=20)
             body = "\n".join(f"• {m.category}: {m.memory_key} = {m.memory_value}" for m in mems) or "No saved memories yet."
+            bot_label = BOT_SPECS.get(bot_key, BOT_SPECS["default"])["display_name"]
             await query.edit_message_text(
-                f"Saved Memory ({'ON' if user.memory_enabled else 'OFF'})\n\n{body}",
+                f"Saved Memory for {bot_label} ({'ON' if user.memory_enabled else 'OFF'})\n\n{body}",
                 reply_markup=memory_keyboard(has_memories=bool(mems)),
             )
             return
 
         if data == "memory:delete_confirm":
             await query.edit_message_text(
-                "Delete all saved memory items permanently?",
+                "Delete all saved memory items for this bot permanently?",
                 reply_markup=confirm_keyboard("memory:delete_yes", "menu:memory", "Delete Memory"),
             )
             return
 
         if data == "memory:delete_yes":
-            removed = delete_all_user_memories(db, user_id=user.id)
+            removed = delete_all_user_memories(db, user_id=user.id, bot_key=bot_key)
             await query.edit_message_text(
-                f"Deleted {removed} saved memory item(s).",
+                f"Deleted {removed} saved memory item(s) for this bot.",
                 reply_markup=back_to_menu_keyboard(),
             )
             return
 
         if data == "menu:settings":
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            dyn = getattr(user, "default_relationship_mode", "romantic")
+            if active:
+                conv = get_or_create_conversation(
+                    db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=dyn
+                )
+                dyn = conv.dynamic_mode
             await query.edit_message_text(
-                "Conversation Settings:",
+                "Conversation & Relationship Settings:",
                 reply_markup=settings_keyboard(
                     memory_enabled=user.memory_enabled,
                     response_mode=user.response_mode,
                     language=language_display_name(user.preferred_language),
+                    dynamic_mode=dyn,
                 ),
             )
             return
 
         if data == "settings:toggle_memory":
             user.memory_enabled = not user.memory_enabled
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            dyn = getattr(user, "default_relationship_mode", "romantic")
+            if active:
+                conv = get_or_create_conversation(
+                    db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=dyn
+                )
+                dyn = conv.dynamic_mode
             await query.edit_message_text(
                 f"Auto-memory is now {'ENABLED' if user.memory_enabled else 'DISABLED'}.",
                 reply_markup=settings_keyboard(
                     memory_enabled=user.memory_enabled,
                     response_mode=user.response_mode,
                     language=language_display_name(user.preferred_language),
+                    dynamic_mode=dyn,
                 ),
             )
             return
@@ -719,12 +1032,40 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             mode = data.split(":")[-1]
             if mode in {"short", "normal", "detailed"}:
                 user.response_mode = mode
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            dyn = getattr(user, "default_relationship_mode", "romantic")
+            if active:
+                conv = get_or_create_conversation(
+                    db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=dyn
+                )
+                dyn = conv.dynamic_mode
             await query.edit_message_text(
                 f"Response mode set to {user.response_mode}.",
                 reply_markup=settings_keyboard(
                     memory_enabled=user.memory_enabled,
                     response_mode=user.response_mode,
                     language=language_display_name(user.preferred_language),
+                    dynamic_mode=dyn,
+                ),
+            )
+            return
+
+        if data.startswith("settings:dynamic:"):
+            dyn_mode = normalize_dynamic_mode(data.split(":")[-1], fallback="romantic")
+            user.default_relationship_mode = dyn_mode
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            if active:
+                conv = get_or_create_conversation(
+                    db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=dyn_mode
+                )
+                conv.dynamic_mode = dyn_mode
+            await query.edit_message_text(
+                f"Relationship vibe updated to {dyn_mode.title()}.",
+                reply_markup=settings_keyboard(
+                    memory_enabled=user.memory_enabled,
+                    response_mode=user.response_mode,
+                    language=language_display_name(user.preferred_language),
+                    dynamic_mode=dyn_mode,
                 ),
             )
             return
@@ -745,15 +1086,21 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
         if data == "menu:reset_confirm":
             await query.edit_message_text(
-                "Reset your chat history with your current character?",
+                "Reset your chat history with your current companion on this bot?",
                 reply_markup=confirm_keyboard("reset:confirm", "menu:home", "Yes, reset"),
             )
             return
 
         if data == "reset:confirm":
-            removed = reset_user_conversation(db, user=user, character_id=user.selected_character_id)
+            active = get_active_character_for_user(db, user, bot_key=bot_key)
+            removed = reset_user_conversation(
+                db,
+                user=user,
+                character_id=active.id if active else user.selected_character_id,
+                bot_key=bot_key,
+            )
             await query.edit_message_text(
-                f"Cleared {removed} message(s) from your current character conversation.",
+                f"Cleared {removed} message(s) from your current companion chat on this bot.",
                 reply_markup=back_to_menu_keyboard(),
             )
             return

@@ -32,7 +32,7 @@ def test_app_health_startup(client):
 def test_starter_characters_seeded_and_isolated(db):
     chars = list_characters(db)
     slugs = {c.slug for c in chars}
-    assert {"mia", "alex", "sophia", "ryan", "luna"}.issubset(slugs)
+    assert {"mia", "sophia", "luna", "emma", "alex", "ryan", "ethan", "daniel"}.issubset(slugs)
 
     mia = get_character_by_slug(db, "mia")
     alex = get_character_by_slug(db, "alex")

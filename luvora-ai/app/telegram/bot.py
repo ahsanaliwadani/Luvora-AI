@@ -1,8 +1,11 @@
-"""Telegram Application builder supporting webhook (HTTPS) and polling modes with full auto-registration."""
+"""Telegram Application builder supporting dual independent bots (Alina & Ryan) in webhook or polling mode."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import logging
+import signal
 
 from telegram import BotCommand, MenuButtonCommands, Update
 from telegram.ext import (
@@ -15,6 +18,7 @@ from telegram.ext import (
 
 from app.config import get_settings
 from app.security.sanitize import redact_secrets
+from app.services.bot_registry import BOT_SPECS, normalize_bot_key
 from app.telegram.handlers.commands import (
     cmd_characters,
     cmd_credits,
@@ -28,8 +32,10 @@ from app.telegram.handlers.commands import (
     cmd_select,
     cmd_settings,
     cmd_start,
+    cmd_story,
     cmd_subscribe,
     cmd_support,
+    cmd_vibe,
     error_handler,
     handle_callback_query,
     handle_text_message,
@@ -37,18 +43,14 @@ from app.telegram.handlers.commands import (
 
 logger = logging.getLogger(__name__)
 
-BOT_SHORT_DESCRIPTION = (
-    "Luvora AI — Self-hosted multi-character AI companion bot. Every character is clearly an AI."
-)
-BOT_DESCRIPTION = (
-    "Welcome to Luvora AI!\n\n"
-    "Chat with distinct fictional AI companion characters (Mia, Alex, Sophia, Ryan, Luna) running privately on a self-hosted local model.\n\n"
-    "Use /menu for interactive buttons, /characters to switch companions, /language for English/Urdu/Roman Urdu, and /privacy to export or delete your data anytime."
-)
+BOT_SHORT_DESCRIPTION = BOT_SPECS["default"]["short_description"]
+BOT_DESCRIPTION = BOT_SPECS["default"]["description"]
 
 BOT_COMMANDS = [
     BotCommand("menu", "Quick menu"),
-    BotCommand("characters", "Pick your companion"),
+    BotCommand("characters", "Companion info or switch"),
+    BotCommand("vibe", "Relationship vibe"),
+    BotCommand("story", "Custom backstory"),
     BotCommand("profile", "Your profile & quota"),
     BotCommand("memory", "Saved notes"),
     BotCommand("settings", "Speed, tone & language"),
@@ -57,23 +59,7 @@ BOT_COMMANDS = [
 ]
 
 
-def build_telegram_application() -> Application | None:
-    """Create and configure python-telegram-bot Application if token is configured."""
-    settings = get_settings()
-    if not settings.telegram_bot_token:
-        logger.warning("TELEGRAM_BOT_TOKEN is not configured; Telegram bot disabled.")
-        return None
-
-    app = (
-        Application.builder()
-        .token(settings.telegram_bot_token)
-        .connect_timeout(settings.telegram_request_timeout)
-        .read_timeout(settings.telegram_request_timeout)
-        .write_timeout(settings.telegram_request_timeout)
-        .concurrent_updates(4)
-        .build()
-    )
-
+def _attach_handlers(app: Application) -> None:
     command_map = {
         "start": cmd_start,
         "help": cmd_help,
@@ -89,6 +75,8 @@ def build_telegram_application() -> Application | None:
         "subscribe": cmd_subscribe,
         "credits": cmd_credits,
         "support": cmd_support,
+        "vibe": cmd_vibe,
+        "story": cmd_story,
     }
     for name, handler in command_map.items():
         app.add_handler(CommandHandler(name, handler))
@@ -96,19 +84,72 @@ def build_telegram_application() -> Application | None:
     app.add_handler(CallbackQueryHandler(handle_callback_query))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message))
     app.add_error_handler(error_handler)
+
+
+def build_telegram_application(bot_key: str | None = None) -> Application | None:
+    """Create and configure a python-telegram-bot Application for Alina, Ryan, or legacy default."""
+    settings = get_settings()
+    if bot_key is None:
+        configured = settings.configured_bot_keys()
+        if "default" in configured:
+            key = "default"
+        elif configured:
+            key = configured[0]
+        else:
+            logger.warning("No Telegram bot tokens configured; Telegram bot disabled.")
+            return None
+    else:
+        key = normalize_bot_key(bot_key)
+
+    token = settings.bot_token_for(key)
+    if not token:
+        logger.warning("Telegram bot token for '%s' is not configured; skipping.", key)
+        return None
+
+    app = (
+        Application.builder()
+        .token(token)
+        .connect_timeout(settings.telegram_request_timeout)
+        .read_timeout(settings.telegram_request_timeout)
+        .write_timeout(settings.telegram_request_timeout)
+        .concurrent_updates(4)
+        .build()
+    )
+    app.bot_data["bot_key"] = key
+    app.bot_data["bot_display_name"] = BOT_SPECS.get(key, BOT_SPECS["default"])["display_name"]
+    _attach_handlers(app)
     return app
 
 
-async def register_bot_commands(app: Application) -> None:
-    """Auto-configure all 14 commands, bot profile descriptions, and persistent '/' menu button."""
+def build_all_telegram_applications(only_keys: list[str] | None = None) -> dict[str, Application]:
+    """Build independent Application instances for all configured bots (Alina, Ryan, or legacy)."""
+    settings = get_settings()
+    keys = only_keys if only_keys is not None else settings.configured_bot_keys()
+    apps: dict[str, Application] = {}
+    for raw_key in keys:
+        key = normalize_bot_key(raw_key)
+        app = build_telegram_application(key)
+        if app is not None:
+            apps[key] = app
+    return apps
+
+
+async def register_bot_commands(app: Application, bot_key: str | None = None) -> None:
+    """Auto-configure commands, bot profile descriptions, and persistent '/' menu button."""
+    key = normalize_bot_key(bot_key or (app.bot_data or {}).get("bot_key"))
+    spec = BOT_SPECS.get(key, BOT_SPECS["default"])
     try:
         await app.bot.set_my_commands(BOT_COMMANDS)
-        await app.bot.set_my_short_description(short_description=BOT_SHORT_DESCRIPTION)
-        await app.bot.set_my_description(description=BOT_DESCRIPTION)
+        await app.bot.set_my_short_description(short_description=spec["short_description"])
+        await app.bot.set_my_description(description=spec["description"])
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-        logger.info("Registered %d Telegram commands, profile descriptions, and menu button.", len(BOT_COMMANDS))
+        logger.info("Registered Telegram commands & description for bot '%s'.", key)
     except Exception as exc:
-        logger.warning("Could not complete Telegram bot auto-registration: %s", redact_secrets(str(exc)))
+        logger.warning(
+            "Could not complete Telegram bot '%s' auto-registration: %s",
+            key,
+            redact_secrets(str(exc)),
+        )
 
 
 async def process_webhook_update(app: Application, payload: dict) -> None:
@@ -116,14 +157,59 @@ async def process_webhook_update(app: Application, payload: dict) -> None:
     await app.process_update(update)
 
 
-def run_polling() -> None:
-    """Standalone entry point for polling mode (systemd or local testing without HTTPS domain)."""
-    app = build_telegram_application()
-    if not app:
-        raise SystemExit("TELEGRAM_BOT_TOKEN must be set in .env to run polling mode.")
-    logger.info("Starting Luvora AI Telegram bot in polling mode...")
-    app.run_polling(drop_pending_updates=True)
+async def _run_polling_async(only_keys: list[str] | None = None) -> None:
+    apps = build_all_telegram_applications(only_keys=only_keys)
+    if not apps:
+        raise SystemExit(
+            "At least one Telegram token (ALINA_BOT_TOKEN, RYAN_BOT_TOKEN, or TELEGRAM_BOT_TOKEN) must be set in .env."
+        )
+
+    started: list[tuple[str, Application]] = []
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    try:
+        for key, app in apps.items():
+            await app.initialize()
+            await app.start()
+            await register_bot_commands(app, bot_key=key)
+            if app.updater is not None:
+                await app.updater.start_polling(drop_pending_updates=True)
+            started.append((key, app))
+            logger.info("Started Luvora AI Telegram bot '%s' in polling mode.", key)
+        await stop_event.wait()
+    finally:
+        for key, app in reversed(started):
+            try:
+                if app.updater is not None and app.updater.running:
+                    await app.updater.stop()
+            except Exception as exc:
+                logger.warning("Error stopping polling updater for '%s': %s", key, redact_secrets(str(exc)))
+            try:
+                await app.stop()
+                await app.shutdown()
+            except Exception as exc:
+                logger.warning("Error shutting down bot '%s': %s", key, redact_secrets(str(exc)))
+
+
+def run_polling(only_keys: list[str] | None = None) -> None:
+    """Standalone entry point running Alina, Ryan, or legacy polling bot(s) simultaneously."""
+    asyncio.run(_run_polling_async(only_keys=only_keys))
 
 
 if __name__ == "__main__":
-    run_polling()
+    parser = argparse.ArgumentParser(description="Run Luvora AI Telegram bot(s) in polling mode.")
+    parser.add_argument(
+        "--bot",
+        choices=["all", "alina", "ryan", "default"],
+        default="all",
+        help="Run all configured bots simultaneously (default) or target a single bot.",
+    )
+    args = parser.parse_args()
+    keys = None if args.bot == "all" else [args.bot]
+    run_polling(only_keys=keys)

@@ -39,7 +39,10 @@ def main() -> int:
         ok = False
 
     # Config sanity
-    print(f"Telegram token configured: {'YES' if bool(settings.telegram_bot_token) else 'NO'}")
+    print(f"Alina bot token configured: {'YES' if bool(settings.alina_bot_token) else 'NO'}")
+    print(f"Ryan bot token configured: {'YES' if bool(settings.ryan_bot_token) else 'NO'}")
+    if settings.telegram_bot_token:
+        print("Legacy TELEGRAM_BOT_TOKEN configured: YES")
     print(f"Telegram effective mode: {settings.effective_telegram_mode}")
     if settings.effective_telegram_mode == "webhook" and not settings.webhook_secret_token:
         print("ERROR: WEBHOOK_SECRET_TOKEN is required for webhook mode.")
