@@ -178,12 +178,12 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-a
 fi
 APP_USER="${SUDO_USER:-$(id -un)}"
 if command -v pm2 >/dev/null 2>&1; then
-  if [[ "${EUID}" -eq 0 && "${APP_USER}" != "root" ]]; then
-    if sudo -u "${APP_USER}" pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-      sudo -u "${APP_USER}" pm2 restart luvora-whatsapp || true
-    fi
-  elif pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-    pm2 restart luvora-whatsapp || true
+  if pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    pm2 restart luvora-whatsapp --update-env || true
+  elif [[ "${EUID}" -eq 0 && "${APP_USER}" != "root" ]] && sudo -u "${APP_USER}" pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    sudo -u "${APP_USER}" pm2 restart luvora-whatsapp --update-env || true
+  elif [[ "${EUID}" -ne 0 ]] && sudo -n pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    sudo pm2 restart luvora-whatsapp --update-env || true
   fi
 fi
 

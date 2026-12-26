@@ -41,7 +41,11 @@ fi
 
 if command -v pm2 >/dev/null 2>&1; then
   if run_as_app_user pm2 describe luvora-whatsapp >/dev/null 2>&1; then
-    run_as_app_user pm2 restart luvora-whatsapp || true
+    run_as_app_user pm2 restart luvora-whatsapp --update-env || true
+  elif [[ "${EUID}" -eq 0 ]] && pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    pm2 restart luvora-whatsapp --update-env || true
+  elif [[ "${EUID}" -ne 0 ]] && sudo -n pm2 describe luvora-whatsapp >/dev/null 2>&1; then
+    sudo pm2 restart luvora-whatsapp --update-env || true
   fi
 fi
 
