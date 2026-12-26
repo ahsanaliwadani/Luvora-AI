@@ -320,7 +320,7 @@ def test_roman_urdu_training_gender_agreement_and_mutual_intro_switch(db):
         roman_urdu_boost=True,
     )
     assert "kar rahi hoon" in p_alina.system_prompt
-    assert "Ryan is another fictional AI character" in p_alina.system_prompt
+    assert "warmly introduce Ryan" in p_alina.system_prompt
     assert "Extra flirty" in p_alina.system_prompt
 
     p_ryan_no_intro = build_character_prompt(
@@ -337,7 +337,7 @@ def test_roman_urdu_training_gender_agreement_and_mutual_intro_switch(db):
         roman_urdu_boost=True,
     )
     assert "kar raha hoon" in p_ryan_no_intro.system_prompt
-    assert "Alina is another fictional AI character" not in p_ryan_no_intro.system_prompt
+    assert "warmly introduce Alina" not in p_ryan_no_intro.system_prompt
 
 
 def test_admin_new_bot_controls_and_test_chat_bot_key(client, db, monkeypatch):
@@ -430,7 +430,7 @@ def test_realtime_txt_training_upload_fetch_and_prompt_injection(client, db):
     )
     assert preview.status_code == 200
     p_data = preview.json()
-    assert any(m["document_title"] == "Alina Urdu Vibes" or m.get("title") == "Alina Urdu Vibes" for m in p_data["training_matches"])
+    assert any(m.get("title") == "Alina Urdu Vibes" or m.get("document_title") == "Alina Urdu Vibes" for m in p_data["training_matches"])
     assert "Kashmiri chai" in p_data["system_prompt"]
     assert len(p_data["messages"]) == 4
 
@@ -531,8 +531,14 @@ def test_subscription_orders_promo_codes_tickets_and_support_webhook(client, db)
     assert rep.json()["status"] == "replied"
     assert "activate" in rep.json()["admin_reply"]
 
-    # 4. Support webhook validation returns 503 when support bot app is not started in test env
-    wh = client.post("/api/telegram/webhook/support", json={"update_id": 1})
+    # 4. Support webhook rejects missing secret with 403 and returns 503 when support bot app is not started
+    wh_no_secret = client.post("/api/telegram/webhook/support", json={"update_id": 1})
+    assert wh_no_secret.status_code == 403
+    wh = client.post(
+        "/api/telegram/webhook/support",
+        json={"update_id": 1},
+        headers={"X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret-token"},
+    )
     assert wh.status_code == 503
 
 
