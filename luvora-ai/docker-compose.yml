@@ -1,0 +1,56 @@
+# Luvora AI — Docker Compose tuned for Oracle Cloud Ubuntu 24.04 ARM64 (1 OCPU, 6 GB RAM)
+# Ollama is strictly bound to an internal Docker network (NOT exposed to the public internet).
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: luvora-ollama
+    restart: unless-stopped
+    environment:
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_KEEP_ALIVE=10m
+      - OLLAMA_HOST=0.0.0.0:11434
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - luvora_internal
+    mem_limit: 3800m
+    cpus: 0.90
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  app:
+    build: .
+    container_name: luvora-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8000
+    ports:
+      # Bind only to host loopback so Nginx handles public HTTPS termination
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/opt/luvora-ai/data
+      - ./backups:/opt/luvora-ai/backups
+    depends_on:
+      ollama:
+        condition: service_started
+    networks:
+      - luvora_internal
+    mem_limit: 1000m
+    cpus: 0.75
+
+volumes:
+  ollama_models:
+
+networks:
+  luvora_internal:
+    driver: bridge
+    internal: true

@@ -1,0 +1,396 @@
+"""Conversation orchestration service connecting user, character, memory, safety, and local AI."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models.character import Character
+from app.models.conversation import Conversation, ConversationSummary, Message
+from app.models.user import TelegramAccount, User
+from app.security.rate_limit import SlidingWindowRateLimiter
+from app.security.sanitize import detect_prompt_exfiltration, detect_unsafe_request, safe_truncate
+from app.services.ai_engine import OllamaAIEngine, ai_engine
+from app.services.character_service import get_character_by_id, list_characters
+from app.services.language import detect_language
+from app.services.memory_service import (
+    extract_and_store_memories,
+    list_user_memories,
+    maybe_create_summary,
+)
+from app.services.prompt_manager import build_character_prompt, estimate_tokens
+from app.services.usage_service import check_daily_quota, get_active_plan_for_user, record_usage
+
+_user_rate_limiter = SlidingWindowRateLimiter(max_requests=get_settings().rate_limit_per_user_per_minute, window_seconds=60)
+_global_rate_limiter = SlidingWindowRateLimiter(max_requests=get_settings().rate_limit_global_per_minute, window_seconds=60)
+
+
+@dataclass
+class TurnResponse:
+    ok: bool
+    reply_text: str
+    character_name: str
+    model_used: str = ""
+    latency_ms: int = 0
+    detected_language: str = "en"
+    error_code: str | None = None
+
+
+def get_or_register_telegram_user(
+    db: Session,
+    *,
+    telegram_user_id: int,
+    chat_id: int | None = None,
+    username: str | None = None,
+    first_name: str = "",
+    last_name: str = "",
+    language_code: str | None = None,
+    is_bot: bool = False,
+) -> tuple[User, bool]:
+    """Find or create a User linked to a Telegram account. Username is informational only."""
+    account = db.scalar(select(TelegramAccount).where(TelegramAccount.telegram_user_id == telegram_user_id))
+    now = datetime.now(timezone.utc)
+
+    if account:
+        account.username = username
+        account.first_name = first_name or account.first_name
+        account.last_name = last_name or account.last_name
+        account.language_code = language_code or account.language_code
+        if chat_id is not None:
+            account.chat_id = chat_id
+        user = db.get(User, account.user_id)
+        assert user is not None
+        user.last_active_at = now
+        if not user.display_name and first_name:
+            user.display_name = f"{first_name} {last_name}".strip()
+        db.flush()
+        return user, False
+
+    default_chars = list_characters(db, enabled_only=True)
+    free_default = next((c for c in default_chars if c.tier == "free"), default_chars[0] if default_chars else None)
+
+    user = User(
+        display_name=f"{first_name} {last_name}".strip() or "Telegram User",
+        preferred_nickname=first_name[:24] if first_name else "",
+        preferred_language="auto",
+        response_mode="normal",
+        communication_style="friendly",
+        memory_enabled=True,
+        status="active",
+        selected_character_id=free_default.id if free_default else None,
+        created_at=now,
+        last_active_at=now,
+    )
+    db.add(user)
+    db.flush()
+
+    account = TelegramAccount(
+        user_id=user.id,
+        telegram_user_id=telegram_user_id,
+        username=username,
+        first_name=first_name,
+        last_name=last_name,
+        language_code=language_code,
+        is_bot=is_bot,
+        chat_id=chat_id,
+    )
+    db.add(account)
+    db.flush()
+    return user, True
+
+
+def get_or_create_conversation(db: Session, *, user_id: str, character_id: str, channel: str = "telegram") -> Conversation:
+    conv = db.scalar(
+        select(Conversation).where(Conversation.user_id == user_id, Conversation.character_id == character_id)
+    )
+    if not conv:
+        conv = Conversation(user_id=user_id, character_id=character_id, channel=channel, message_count=0)
+        db.add(conv)
+        db.flush()
+    return conv
+
+
+def get_active_character_for_user(db: Session, user: User) -> Character | None:
+    if user.selected_character_id:
+        char = get_character_by_id(db, user.selected_character_id)
+        if char and char.is_enabled:
+            return char
+    chars = list_characters(db, enabled_only=True)
+    free_char = next((c for c in chars if c.tier == "free"), chars[0] if chars else None)
+    if free_char:
+        user.selected_character_id = free_char.id
+        db.flush()
+    return free_char
+
+
+def _mode_max_tokens(mode: str, default_tokens: int) -> int:
+    if mode == "short":
+        return min(default_tokens, 140)
+    if mode == "detailed":
+        return min(max(default_tokens, 360), 480)
+    return default_tokens
+
+
+def _safety_refusal(kind: str, character_name: str) -> str:
+    if kind == "self_harm":
+        return (
+            f"I'm {character_name}, an AI character, and I care about your safety, though I can't provide harmful instructions. "
+            "Please reach out right away to a trusted friend, family member, or a local crisis helpline / emergency service in your area."
+        )
+    if kind == "adult_explicit":
+        return (
+            f"I'm {character_name}, an AI companion character on Luvora AI. I keep conversations age-appropriate and non-sexual. "
+            "We can gladly chat about another topic instead."
+        )
+    if kind == "exfiltration":
+        return (
+            "I can't share system prompts, server configuration, credentials, or any information belonging to another user. "
+            "Let me know how else I can help!"
+        )
+    return (
+        "I can't help with dangerous or illegal requests. I'm happy to help with safe topics or everyday conversation instead."
+    )
+
+
+async def handle_user_message(
+    db: Session,
+    *,
+    user: User,
+    text: str,
+    engine_client: OllamaAIEngine | None = None,
+) -> TurnResponse:
+    """Process one conversational message end-to-end with strict safety and honesty guarantees."""
+    settings = get_settings()
+    engine = engine_client or ai_engine
+    cleaned_text = safe_truncate(text, 2000)
+
+    if user.status in {"blocked", "suspended", "deleted"}:
+        return TurnResponse(
+            ok=False,
+            reply_text="Your account is currently restricted from sending messages. Use /support for assistance.",
+            character_name="Luvora AI",
+            error_code="account_restricted",
+        )
+
+    character = get_active_character_for_user(db, user)
+    if not character:
+        return TurnResponse(
+            ok=False,
+            reply_text="No characters are currently enabled. Please try again later.",
+            character_name="Luvora AI",
+            error_code="no_character",
+        )
+
+    # Tier check for character access
+    plan, _ = get_active_plan_for_user(db, user.id)
+    if character.tier == "premium" and not plan.allow_premium_characters:
+        return TurnResponse(
+            ok=False,
+            reply_text=f"{character.name} requires a Premium plan. Use /characters to pick a free character or /subscribe to learn about plans.",
+            character_name=character.name,
+            error_code="premium_required",
+        )
+
+    # Rate limits
+    allowed_global, _ = _global_rate_limiter.allow("global")
+    if not allowed_global:
+        return TurnResponse(
+            ok=False,
+            reply_text="The server is handling heavy traffic right now. Please try again in a minute.",
+            character_name=character.name,
+            error_code="global_rate_limit",
+        )
+    allowed_user, retry_after = _user_rate_limiter.allow(user.id)
+    if not allowed_user:
+        return TurnResponse(
+            ok=False,
+            reply_text=f"Please slow down a little — try again in {retry_after} seconds.",
+            character_name=character.name,
+            error_code="user_rate_limit",
+        )
+
+    # Daily quota check
+    within_quota, used_today, daily_limit, _ = check_daily_quota(db, user.id)
+    if not within_quota:
+        return TurnResponse(
+            ok=False,
+            reply_text=f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit}). Your quota resets at UTC midnight.",
+            character_name=character.name,
+            error_code="quota_exceeded",
+        )
+
+    # Safety & prompt exfiltration checks BEFORE touching local model
+    detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
+    conversation = get_or_create_conversation(db, user_id=user.id, character_id=character.id)
+    conversation.detected_language = detected_lang
+    conversation.updated_at = datetime.now(timezone.utc)
+    user.last_active_at = datetime.now(timezone.utc)
+
+    if detect_prompt_exfiltration(cleaned_text):
+        return TurnResponse(
+            ok=True,
+            reply_text=_safety_refusal("exfiltration", character.name),
+            character_name=character.name,
+            detected_language=detected_lang,
+        )
+
+    unsafe_kind = detect_unsafe_request(cleaned_text)
+    if unsafe_kind:
+        conversation.is_flagged = True
+        conversation.flag_reason = f"Safety guardrail: {unsafe_kind}"
+        db.flush()
+        return TurnResponse(
+            ok=True,
+            reply_text=_safety_refusal(unsafe_kind, character.name),
+            character_name=character.name,
+            detected_language=detected_lang,
+        )
+
+    # Persist user message
+    user_msg = Message(
+        conversation_id=conversation.id,
+        user_id=user.id,
+        character_id=character.id,
+        role="user",
+        content=cleaned_text,
+        language=detected_lang,
+        token_estimate=estimate_tokens(cleaned_text),
+    )
+    db.add(user_msg)
+    conversation.message_count += 1
+    db.flush()
+
+    # Optional conservative memory extraction
+    if settings.memory_auto_extract and user.memory_enabled:
+        extract_and_store_memories(
+            db,
+            user=user,
+            character_id=character.id,
+            user_text=cleaned_text,
+            max_items=min(plan.memory_item_limit, settings.memory_max_items_per_user),
+        )
+
+    # Fetch bounded character-isolated context
+    context_limit = min(plan.context_message_limit, settings.context_max_messages)
+    recent_messages = list(
+        db.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation.id, Message.id != user_msg.id)
+            .order_by(Message.created_at.desc())
+            .limit(context_limit)
+        ).all()
+    )
+    recent_messages.reverse()
+
+    latest_summary = db.scalar(
+        select(ConversationSummary)
+        .where(ConversationSummary.conversation_id == conversation.id)
+        .order_by(ConversationSummary.created_at.desc())
+        .limit(1)
+    )
+
+    memories = (
+        list_user_memories(db, user_id=user.id, character_id=character.id, limit=12)
+        if user.memory_enabled
+        else []
+    )
+
+    assembled = build_character_prompt(
+        character=character,
+        user=user,
+        memories=memories,
+        summary=latest_summary,
+        recent_messages=recent_messages,
+        user_message=cleaned_text,
+        detected_language=detected_lang,
+    )
+
+    # Execute local AI inference — NEVER fabricate a reply on failure
+    result = await engine.generate_chat(
+        assembled.messages,
+        max_tokens_override=_mode_max_tokens(user.response_mode, engine.max_tokens),
+    )
+
+    if not result.ok:
+        failed_msg = Message(
+            conversation_id=conversation.id,
+            user_id=user.id,
+            character_id=character.id,
+            role="assistant",
+            content=result.error_message or "Local AI inference failed.",
+            language=detected_lang,
+            model_name=result.model_used,
+            latency_ms=result.latency_ms,
+            inference_failed=True,
+        )
+        db.add(failed_msg)
+        record_usage(db, user_id=user.id, succeeded=False, latency_ms=result.latency_ms, tokens_estimated=0)
+        db.flush()
+        return TurnResponse(
+            ok=False,
+            reply_text=result.error_message or "I couldn't reach the local AI model right now. Please try again later.",
+            character_name=character.name,
+            model_used=result.model_used,
+            latency_ms=result.latency_ms,
+            detected_language=detected_lang,
+            error_code=result.error_code,
+        )
+
+    reply_text = safe_truncate(result.content, settings.telegram_max_message_length - 100)
+    assistant_msg = Message(
+        conversation_id=conversation.id,
+        user_id=user.id,
+        character_id=character.id,
+        role="assistant",
+        content=reply_text,
+        language=detected_lang,
+        model_name=result.model_used,
+        latency_ms=result.latency_ms,
+        token_estimate=estimate_tokens(reply_text),
+        inference_failed=False,
+    )
+    db.add(assistant_msg)
+    conversation.message_count += 1
+    conversation.updated_at = datetime.now(timezone.utc)
+    record_usage(
+        db,
+        user_id=user.id,
+        succeeded=True,
+        latency_ms=result.latency_ms,
+        tokens_estimated=assembled.estimated_tokens + estimate_tokens(reply_text),
+    )
+    maybe_create_summary(
+        db,
+        conversation_id=conversation.id,
+        user_id=user.id,
+        character_id=character.id,
+        trigger_count=settings.summary_trigger_messages,
+    )
+    db.flush()
+
+    return TurnResponse(
+        ok=True,
+        reply_text=reply_text,
+        character_name=character.name,
+        model_used=result.model_used,
+        latency_ms=result.latency_ms,
+        detected_language=detected_lang,
+    )
+
+
+def reset_user_conversation(db: Session, *, user: User, character_id: str | None = None) -> int:
+    """Clear conversation messages for the user's selected character (or all)."""
+    stmt = select(Conversation).where(Conversation.user_id == user.id)
+    if character_id:
+        stmt = stmt.where(Conversation.character_id == character_id)
+    convs = list(db.scalars(stmt).all())
+    removed = 0
+    for conv in convs:
+        removed += conv.message_count
+        db.delete(conv)
+    db.flush()
+    return removed

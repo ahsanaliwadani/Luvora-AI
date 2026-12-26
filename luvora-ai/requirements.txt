@@ -1,0 +1,35 @@
+# Luvora AI — ARM64 / Ubuntu 24.04 / Python 3.12+ Pinned Dependencies
+# All packages ship pure-Python wheels or official aarch64 Linux wheels.
+
+# Web framework & ASGI server
+fastapi==0.115.6
+uvicorn==0.34.0
+starlette==0.41.3
+python-multipart==0.0.20
+jinja2==3.1.5
+itsdangerous==2.2.0
+
+# Validation & configuration
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+
+# Database & migrations (SQLite default; asyncpg optional for future Postgres)
+SQLAlchemy==2.0.36
+aiosqlite==0.20.0
+alembic==1.14.0
+
+# Telegram Bot API (async, official Bot API wrapper)
+python-telegram-bot==21.9
+httpx==0.28.1
+
+# Security (Argon2id password hashing + bcrypt compatibility)
+argon2-cffi==23.1.0
+cryptography==44.0.0
+
+# System monitoring (CPU / RAM / disk on ARM64 Linux)
+psutil==6.1.1
+
+# Automated testing
+pytest==8.3.4
+pytest-asyncio==0.25.0

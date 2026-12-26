@@ -1,0 +1,906 @@
+"""Complete Admin Dashboard REST API routes."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.admin.auth import (
+    SESSION_COOKIE_NAME,
+    authenticate_admin,
+    create_admin_session,
+    get_current_admin_session,
+    verify_csrf,
+)
+from app.config import get_settings
+from app.database import check_database_health, get_db
+from app.models.admin import AdminSession, AdminUser, AuditLog, SystemSetting
+from app.models.billing import CreditTransaction, Plan, Subscription, UsageRecord
+from app.models.character import Character
+from app.models.conversation import Conversation, Message
+from app.models.user import TelegramAccount, User
+from app.schemas.api import (
+    AISettingsUpdateRequest,
+    BootstrapAdminRequest,
+    CharacterCreateRequest,
+    CharacterUpdateRequest,
+    CreditAdjustmentRequest,
+    LoginRequest,
+    ModerationAccessRequest,
+    PlanAssignRequest,
+    SystemSettingsUpdateRequest,
+    UserStatusUpdateRequest,
+)
+from app.security.audit import write_audit_log
+from app.security.hashing import hash_password
+from app.services.ai_engine import ai_engine
+from app.services.character_service import get_character_by_id, list_characters, serialize_character
+from app.services.usage_service import adjust_credits, assign_plan, export_user_data, get_active_plan_for_user
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+_ALLOWED_AVATAR_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+_SAFE_SLUG_RE = re.compile(r"^[a-z0-9_-]{2,48}$")
+
+
+@router.get("/auth/status")
+def auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+    admin_count = db.scalar(select(func.count(AdminUser.id))) or 0
+    return {"setup_required": admin_count == 0}
+
+
+@router.post("/auth/bootstrap")
+def bootstrap_admin(payload: BootstrapAdminRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """One-time first-run admin setup. Locked permanently once any admin exists."""
+    existing = db.scalar(select(func.count(AdminUser.id))) or 0
+    if existing > 0:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account already configured.")
+
+    admin = AdminUser(
+        username=payload.username,
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        role="admin",
+        is_active=True,
+    )
+    db.add(admin)
+    db.flush()
+
+    raw_token, session = create_admin_session(db, admin=admin, request=request)
+    write_audit_log(
+        db,
+        action="admin.bootstrap",
+        actor_id=admin.id,
+        target_type="admin_user",
+        target_id=admin.id,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+
+    settings = get_settings()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        secure=settings.admin_cookie_secure,
+        samesite="lax",
+        max_age=settings.admin_session_ttl_minutes * 60,
+    )
+    return {
+        "admin": {"id": admin.id, "username": admin.username, "role": admin.role},
+        "csrf_token": session.csrf_token,
+    }
+
+
+@router.post("/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+    admin, err = authenticate_admin(db, username=payload.username, password=payload.password)
+    if not admin:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=err)
+
+    raw_token, session = create_admin_session(db, admin=admin, request=request)
+    write_audit_log(
+        db,
+        action="admin.login",
+        actor_id=admin.id,
+        target_type="admin_user",
+        target_id=admin.id,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+
+    settings = get_settings()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        secure=settings.admin_cookie_secure,
+        samesite="lax",
+        max_age=settings.admin_session_ttl_minutes * 60,
+    )
+    return {
+        "admin": {"id": admin.id, "username": admin.username, "role": admin.role},
+        "csrf_token": session.csrf_token,
+    }
+
+
+@router.post("/auth/logout")
+def logout(
+    request: Request,
+    response: Response,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    db.delete(session)
+    write_audit_log(db, action="admin.logout", actor_id=admin.id, target_type="admin_user", target_id=admin.id)
+    db.commit()
+    response.delete_cookie(SESSION_COOKIE_NAME)
+    return {"status": "logged_out"}
+
+
+@router.get("/auth/me")
+def get_me(auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session)) -> dict[str, Any]:
+    admin, session = auth
+    return {
+        "admin": {"id": admin.id, "username": admin.username, "email": admin.email, "role": admin.role},
+        "csrf_token": session.csrf_token,
+    }
+
+
+@router.get("/overview")
+async def get_overview(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    settings = get_settings()
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
+
+    total_users = db.scalar(select(func.count(User.id))) or 0
+    active_users = db.scalar(select(func.count(User.id)).where(User.last_active_at >= day_ago)) or 0
+    total_messages = db.scalar(select(func.count(Message.id))) or 0
+    today_messages = db.scalar(select(func.count(Message.id)).where(Message.created_at >= today_start)) or 0
+    enabled_characters = db.scalar(select(func.count(Character.id)).where(Character.is_enabled.is_(True))) or 0
+    db_ok = check_database_health(db)
+    ai_health = await ai_engine.check_health()
+
+    return {
+        "total_users": total_users,
+        "active_users_24h": active_users,
+        "total_messages": total_messages,
+        "today_messages": today_messages,
+        "enabled_characters": enabled_characters,
+        "database_status": "healthy" if db_ok else "error",
+        "telegram_mode": settings.effective_telegram_mode,
+        "telegram_configured": bool(settings.telegram_bot_token),
+        "webhook_url": settings.webhook_full_url if settings.effective_telegram_mode == "webhook" else "",
+        "ai": ai_health,
+    }
+
+
+@router.get("/users")
+def list_users(
+    q: str = Query(default="", max_length=100),
+    status_filter: str = Query(default="all"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(User).order_by(User.last_active_at.desc())
+    if status_filter in {"active", "suspended", "blocked"}:
+        stmt = stmt.where(User.status == status_filter)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.outerjoin(TelegramAccount, TelegramAccount.user_id == User.id).where(
+            (User.display_name.ilike(like))
+            | (User.preferred_nickname.ilike(like))
+            | (TelegramAccount.username.ilike(like))
+        )
+
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    users = list(db.scalars(stmt.offset(offset).limit(limit)).all())
+    today = date.today()
+
+    items: list[dict[str, Any]] = []
+    for u in users:
+        plan, sub = get_active_plan_for_user(db, u.id)
+        usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == u.id, UsageRecord.usage_date == today))
+        char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
+        items.append(
+            {
+                "id": u.id,
+                "display_name": u.display_name,
+                "telegram_username": u.telegram_account.username if u.telegram_account else None,
+                "telegram_user_id": u.telegram_account.telegram_user_id if u.telegram_account else None,
+                "status": u.status,
+                "plan": plan.code,
+                "subscription_expires_at": sub.expires_at.isoformat() if sub and sub.expires_at else None,
+                "selected_character": char.name if char else None,
+                "messages_today": usage.messages_sent if usage else 0,
+                "daily_limit": plan.daily_message_limit,
+                "credit_balance": u.credit_balance,
+                "preferred_language": u.preferred_language,
+                "last_active_at": u.last_active_at.isoformat() if u.last_active_at else None,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+        )
+    return {"total": total, "items": items}
+
+
+@router.patch("/users/{user_id}/status")
+def update_user_status(
+    user_id: str,
+    payload: UserStatusUpdateRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    user.status = payload.status
+    user.status_reason = payload.reason
+    write_audit_log(
+        db,
+        action="user.status_updated",
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user.id,
+        details={"status": payload.status, "reason": payload.reason},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"id": user.id, "status": user.status}
+
+
+@router.post("/users/{user_id}/credits")
+def admin_adjust_credits(
+    user_id: str,
+    payload: CreditAdjustmentRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    try:
+        tx = adjust_credits(
+            db,
+            user_id=user_id,
+            amount=payload.amount,
+            reason=payload.reason,
+            tx_type=payload.tx_type,
+            actor_admin_id=admin.id,
+        )
+        db.commit()
+        return {"id": tx.id, "amount": tx.amount, "balance_after": tx.balance_after}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/users/{user_id}/plan")
+def admin_assign_plan(
+    user_id: str,
+    payload: PlanAssignRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    if not db.get(User, user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    sub = assign_plan(db, user_id=user_id, plan_code=payload.plan_code, days=payload.days, actor_admin_id=admin.id)
+    db.commit()
+    return {"subscription_id": sub.id, "plan_code": payload.plan_code, "expires_at": sub.expires_at.isoformat() if sub.expires_at else None}
+
+
+@router.get("/users/{user_id}/export")
+def admin_export_user(
+    user_id: str,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, _ = auth
+    try:
+        data = export_user_data(db, user_id)
+        write_audit_log(db, action="user.exported", actor_id=admin.id, target_type="user", target_id=user_id)
+        db.commit()
+        return data
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/characters")
+def admin_list_characters(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return {"items": [serialize_character(c) for c in list_characters(db)]}
+
+
+@router.post("/characters", status_code=201)
+def admin_create_character(
+    payload: CharacterCreateRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    if db.scalar(select(Character).where(Character.slug == payload.slug)):
+        raise HTTPException(status_code=409, detail="Character slug already exists.")
+
+    char = Character(
+        slug=payload.slug,
+        name=payload.name,
+        tagline=payload.tagline,
+        description=payload.description,
+        personality=payload.personality,
+        speaking_style=payload.speaking_style,
+        interests=payload.interests,
+        language_preferences=payload.language_preferences,
+        system_instructions=payload.system_instructions,
+        welcome_message=payload.welcome_message,
+        example_conversations=json.dumps(payload.example_conversations, ensure_ascii=False),
+        is_enabled=payload.is_enabled,
+        tier=payload.tier,
+        sort_order=payload.sort_order,
+    )
+    db.add(char)
+    db.flush()
+    write_audit_log(db, action="character.created", actor_id=admin.id, target_type="character", target_id=char.id, details={"slug": char.slug})
+    db.commit()
+    return serialize_character(char)
+
+
+@router.patch("/characters/{character_id}")
+def admin_update_character(
+    character_id: str,
+    payload: CharacterUpdateRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    char = get_character_by_id(db, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found.")
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "example_conversations" in updates and updates["example_conversations"] is not None:
+        char.example_conversations = json.dumps(updates.pop("example_conversations"), ensure_ascii=False)
+    for field, value in updates.items():
+        setattr(char, field, value)
+
+    write_audit_log(db, action="character.updated", actor_id=admin.id, target_type="character", target_id=char.id, details={"fields": list(updates.keys())})
+    db.commit()
+    return serialize_character(char)
+
+
+@router.delete("/characters/{character_id}")
+def admin_delete_character(
+    character_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    char = get_character_by_id(db, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found.")
+    slug = char.slug
+    db.delete(char)
+    write_audit_log(db, action="character.deleted", actor_id=admin.id, target_type="character", target_id=character_id, details={"slug": slug})
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.post("/characters/{character_id}/avatar")
+async def admin_upload_avatar(
+    character_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    char = get_character_by_id(db, character_id)
+    if not char or not _SAFE_SLUG_RE.match(char.slug):
+        raise HTTPException(status_code=404, detail="Character not found.")
+
+    ext = _ALLOWED_AVATAR_TYPES.get(file.content_type or "")
+    if not ext:
+        raise HTTPException(status_code=400, detail="Only JPG, PNG, and WebP avatars are permitted.")
+
+    settings = get_settings()
+    max_bytes = settings.max_avatar_size_mb * 1024 * 1024
+    raw = await file.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"Avatar exceeds {settings.max_avatar_size_mb} MB limit.")
+
+    upload_root = Path(settings.upload_dir).resolve()
+    upload_root.mkdir(parents=True, exist_ok=True)
+    target = (upload_root / f"{char.slug}{ext}").resolve()
+    if not str(target).startswith(str(upload_root) + "/"):
+        raise HTTPException(status_code=400, detail="Invalid upload destination.")
+
+    target.write_bytes(raw)
+    char.avatar_url = f"/uploads/{char.slug}{ext}"
+    write_audit_log(db, action="character.avatar_uploaded", actor_id=admin.id, target_type="character", target_id=char.id)
+    db.commit()
+    return {"avatar_url": char.avatar_url}
+
+
+@router.get("/ai/settings")
+async def get_ai_settings(auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session)) -> dict[str, Any]:
+    health = await ai_engine.check_health()
+    return {
+        "primary_model": ai_engine.primary_model,
+        "fallback_model": ai_engine.fallback_model,
+        "temperature": ai_engine.temperature,
+        "top_p": ai_engine.top_p,
+        "max_tokens": ai_engine.max_tokens,
+        "num_ctx": ai_engine.num_ctx,
+        "concurrency_limit": ai_engine.concurrency_limit,
+        "queue_max_size": ai_engine.queue_max_size,
+        "rate_limit_per_user_per_minute": get_settings().rate_limit_per_user_per_minute,
+        "health": health,
+    }
+
+
+@router.patch("/ai/settings")
+async def update_ai_settings(
+    payload: AISettingsUpdateRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    ai_engine.update_runtime_config(
+        primary_model=payload.primary_model,
+        fallback_model=payload.fallback_model,
+        temperature=payload.temperature,
+        top_p=payload.top_p,
+        max_tokens=payload.max_tokens,
+        num_ctx=payload.num_ctx,
+        concurrency_limit=payload.concurrency_limit,
+        queue_max_size=payload.queue_max_size,
+    )
+    setting = db.get(SystemSetting, "ai_runtime")
+    if not setting:
+        setting = SystemSetting(key="ai_runtime", category="ai", description="Runtime AI generation parameters")
+        db.add(setting)
+    setting.value_json = json.dumps(payload.model_dump(exclude_none=True))
+    write_audit_log(db, action="ai.settings_updated", actor_id=admin.id, target_type="system_settings", target_id="ai_runtime", details=payload.model_dump(exclude_none=True))
+    db.commit()
+    return {"status": "updated", "health": await ai_engine.check_health()}
+
+
+@router.get("/conversations")
+def list_conversation_metadata(
+    flagged_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Privacy-preserving metadata list: message text is NEVER returned here."""
+    stmt = select(Conversation).order_by(Conversation.updated_at.desc()).limit(limit)
+    if flagged_only:
+        stmt = stmt.where(Conversation.is_flagged.is_(True))
+    convs = list(db.scalars(stmt).all())
+    items = []
+    for c in convs:
+        char = db.get(Character, c.character_id)
+        items.append(
+            {
+                "id": c.id,
+                "user_id": c.user_id,
+                "character_name": char.name if char else "Deleted",
+                "channel": c.channel,
+                "message_count": c.message_count,
+                "detected_language": c.detected_language,
+                "is_flagged": c.is_flagged,
+                "flag_reason": c.flag_reason,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            }
+        )
+    return {"items": items}
+
+
+@router.post("/conversations/{conversation_id}/moderate-view")
+def audited_moderation_view(
+    conversation_id: str,
+    payload: ModerationAccessRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Restricted, audited access for safety moderation only. Every view writes an immutable AuditLog entry."""
+    admin, session = auth
+    verify_csrf(request, session)
+    conv = db.get(Conversation, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    write_audit_log(
+        db,
+        action="moderation.conversation_viewed",
+        actor_id=admin.id,
+        target_type="conversation",
+        target_id=conversation_id,
+        details={"reason": payload.reason},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+
+    messages = list(
+        db.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at.desc())
+            .limit(40)
+        ).all()
+    )
+    messages.reverse()
+    return {
+        "conversation_id": conversation_id,
+        "notice": "This access has been permanently recorded in the audit log.",
+        "messages": [
+            {
+                "role": m.role,
+                "content": m.content,
+                "language": m.language,
+                "inference_failed": m.inference_failed,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in messages
+        ],
+    }
+
+
+@router.get("/billing/plans")
+def list_plans(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    plans = list(db.scalars(select(Plan).order_by(Plan.price_usd_cents.asc())).all())
+    return {
+        "items": [
+            {
+                "id": p.id,
+                "code": p.code,
+                "name": p.name,
+                "description": p.description,
+                "daily_message_limit": p.daily_message_limit,
+                "context_message_limit": p.context_message_limit,
+                "memory_item_limit": p.memory_item_limit,
+                "allow_premium_characters": p.allow_premium_characters,
+                "monthly_credits": p.monthly_credits,
+                "price_usd_cents": p.price_usd_cents,
+            }
+            for p in plans
+        ]
+    }
+
+
+@router.get("/billing/ledger")
+def list_credit_ledger(
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    txs = list(db.scalars(select(CreditTransaction).order_by(CreditTransaction.created_at.desc()).limit(limit)).all())
+    return {
+        "items": [
+            {
+                "id": t.id,
+                "user_id": t.user_id,
+                "amount": t.amount,
+                "balance_after": t.balance_after,
+                "tx_type": t.tx_type,
+                "reason": t.reason,
+                "actor_admin_id": t.actor_admin_id,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+            }
+            for t in txs
+        ]
+    }
+
+
+@router.get("/analytics")
+def get_analytics(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    dau = db.scalar(select(func.count(User.id)).where(User.last_active_at >= now - timedelta(days=1))) or 0
+    wau = db.scalar(select(func.count(User.id)).where(User.last_active_at >= now - timedelta(days=7))) or 0
+    mau = db.scalar(select(func.count(User.id)).where(User.last_active_at >= now - timedelta(days=30))) or 0
+
+    char_rows = db.execute(
+        select(Character.name, func.count(Message.id))
+        .outerjoin(Message, Message.character_id == Character.id)
+        .group_by(Character.id, Character.name)
+        .order_by(func.count(Message.id).desc())
+    ).all()
+
+    avg_latency = db.scalar(
+        select(func.avg(Message.latency_ms)).where(Message.role == "assistant", Message.latency_ms.is_not(None), Message.inference_failed.is_(False))
+    )
+
+    return {
+        "dau": dau,
+        "wau": wau,
+        "mau": mau,
+        "avg_latency_ms": round(float(avg_latency), 1) if avg_latency is not None else None,
+        "messages_per_character": [{"character": name, "count": count} for name, count in char_rows],
+        "resources": ai_engine.get_system_resources(),
+    }
+
+
+@router.get("/audit-logs")
+def get_audit_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    logs = list(db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)).all())
+    return {
+        "items": [
+            {
+                "id": entry.id,
+                "actor_type": entry.actor_type,
+                "actor_id": entry.actor_id,
+                "action": entry.action,
+                "target_type": entry.target_type,
+                "target_id": entry.target_id,
+                "details": entry.details_json,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None,
+            }
+            for entry in logs
+        ]
+    }
+
+
+@router.get("/settings")
+def get_system_settings(auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session)) -> dict[str, Any]:
+    settings = get_settings()
+    return {
+        "app_name": settings.app_name,
+        "app_env": settings.app_env,
+        "public_base_url": settings.public_base_url,
+        "telegram_mode": settings.effective_telegram_mode,
+        "telegram_configured": bool(settings.telegram_bot_token),
+        "webhook_secret_configured": bool(settings.webhook_secret_token),
+        "ollama_host": settings.ollama_host,
+        "ollama_primary_model": ai_engine.primary_model,
+        "ollama_fallback_model": ai_engine.fallback_model,
+        "backup_dir": settings.backup_dir,
+        "backup_retention_days": settings.backup_retention_days,
+        "log_level": settings.log_level,
+    }
+
+
+@router.patch("/settings")
+def update_system_settings(
+    payload: SystemSettingsUpdateRequest,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    admin, session = auth
+    verify_csrf(request, session)
+    allowed_keys = {"support_contact", "backup_retention_days", "log_level", "public_base_url"}
+    safe_updates = {k: v for k, v in payload.values.items() if k in allowed_keys}
+    for key, val in safe_updates.items():
+        row = db.get(SystemSetting, key)
+        if not row:
+            row = SystemSetting(key=key, category="system")
+            db.add(row)
+        row.value_json = json.dumps(val)
+    write_audit_log(db, action="system.settings_updated", actor_id=admin.id, target_type="system_settings", details=safe_updates)
+    db.commit()
+    return {"status": "saved"}
+
+
+@router.post("/characters/{character_id}/generate-avatar")
+def admin_generate_svg_avatar(
+    character_id: str,
+    request: Request,
+    palette: str | None = Query(default=None),
+    motif: str = Query(default="orbital"),
+    salt: str = Query(default=""),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Generate a distinct, zero-dependency SVG avatar icon on low-RAM ARM64 servers."""
+    from app.services.avatar_service import save_generated_svg_avatar
+
+    admin, session = auth
+    verify_csrf(request, session)
+    char = get_character_by_id(db, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found.")
+
+    avatar_url = save_generated_svg_avatar(
+        name=char.name,
+        slug=char.slug,
+        palette=palette,
+        motif=motif if motif in {"orbital", "prism", "monogram", "waves"} else "orbital",
+        salt=salt,
+    )
+    char.avatar_url = avatar_url
+    write_audit_log(
+        db,
+        action="character.avatar_generated",
+        actor_id=admin.id,
+        target_type="character",
+        target_id=char.id,
+        details={"palette": palette or "auto", "motif": motif},
+    )
+    db.commit()
+    return {"avatar_url": avatar_url}
+
+
+@router.post("/characters/{character_id}/duplicate", status_code=201)
+def admin_duplicate_character(
+    character_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    source = get_character_by_id(db, character_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Character not found.")
+
+    idx = 2
+    candidate_slug = f"{source.slug}-{idx}"
+    while db.scalar(select(Character).where(Character.slug == candidate_slug)):
+        idx += 1
+        candidate_slug = f"{source.slug}-{idx}"
+
+    clone = Character(
+        slug=candidate_slug,
+        name=f"{source.name} {idx}",
+        tagline=source.tagline,
+        avatar_url="",
+        description=source.description,
+        personality=source.personality,
+        speaking_style=source.speaking_style,
+        interests=source.interests,
+        language_preferences=source.language_preferences,
+        system_instructions=source.system_instructions,
+        welcome_message=source.welcome_message,
+        example_conversations=source.example_conversations,
+        is_enabled=False,
+        tier=source.tier,
+        sort_order=source.sort_order + 1,
+    )
+    db.add(clone)
+    db.flush()
+    write_audit_log(
+        db,
+        action="character.duplicated",
+        actor_id=admin.id,
+        target_type="character",
+        target_id=clone.id,
+        details={"source_slug": source.slug, "new_slug": clone.slug},
+    )
+    db.commit()
+    return serialize_character(clone)
+
+
+@router.get("/users/{user_id}/memories")
+def admin_list_user_memories(
+    user_id: str,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.memory_service import list_user_memories
+
+    if not db.get(User, user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    items = list_user_memories(db, user_id=user_id, limit=100)
+    return {
+        "items": [
+            {
+                "id": m.id,
+                "category": m.category,
+                "memory_key": m.memory_key,
+                "memory_value": m.memory_value,
+                "source": m.source,
+                "character_id": m.character_id,
+                "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+            }
+            for m in items
+        ]
+    }
+
+
+@router.delete("/users/{user_id}/memories/{memory_id}")
+def admin_delete_user_memory(
+    user_id: str,
+    memory_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    from app.services.memory_service import delete_single_memory
+
+    admin, session = auth
+    verify_csrf(request, session)
+    if not delete_single_memory(db, user_id=user_id, memory_id=memory_id):
+        raise HTTPException(status_code=404, detail="Memory record not found.")
+    write_audit_log(
+        db,
+        action="memory.deleted",
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        details={"memory_id": memory_id},
+    )
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.get("/diagnostics")
+async def admin_diagnostics(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.diagnostics import run_diagnostics
+
+    return await run_diagnostics(db)
+
+
+@router.get("/backups")
+def admin_list_backups(auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session)) -> dict[str, Any]:
+    from app.services.backup_service import list_backups
+
+    return {"items": list_backups()}
+
+
+@router.post("/backups/create", status_code=201)
+def admin_create_backup(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.backup_service import create_sqlite_backup
+
+    admin, session = auth
+    verify_csrf(request, session)
+    try:
+        info = create_sqlite_backup()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    write_audit_log(
+        db,
+        action="backup.created",
+        actor_id=admin.id,
+        target_type="backup",
+        target_id=info["name"],
+        details={"size_bytes": info["size_bytes"], "sha256": info["sha256"]},
+    )
+    db.commit()
+    return info
+

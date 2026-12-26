@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{ app_name }} — Admin Console</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <div id="auth-screen" class="auth-shell hidden">
+    <div class="auth-card">
+      <h1 class="brand-wordmark">Luvora AI</h1>
+      <p id="auth-subtitle" class="muted">Sign in to manage your self-hosted Telegram AI companion platform.</p>
+      <div id="auth-error" class="alert error hidden"></div>
+      <form id="login-form" class="form-stack">
+        <label>Username<input type="text" id="login-username" autocomplete="username" required /></label>
+        <label>Password<input type="password" id="login-password" autocomplete="current-password" required /></label>
+        <button type="submit" class="btn primary">Sign in</button>
+      </form>
+      <form id="bootstrap-form" class="form-stack hidden">
+        <label>Admin Username<input type="text" id="boot-username" pattern="[a-zA-Z0-9_.-]+" required /></label>
+        <label>Email (optional)<input type="email" id="boot-email" /></label>
+        <label>Password (min 10 chars)<input type="password" id="boot-password" minlength="10" required /></label>
+        <button type="submit" class="btn primary">Create Admin Account</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">Luvora AI</div>
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="users">Users</button>
+        <button class="nav-item" data-tab="characters">Characters</button>
+        <button class="nav-item" data-tab="ai">AI Settings</button>
+        <button class="nav-item" data-tab="conversations">Conversations</button>
+        <button class="nav-item" data-tab="billing">Subscriptions</button>
+        <button class="nav-item" data-tab="analytics">Analytics</button>
+        <button class="nav-item" data-tab="settings">System Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="admin-badge" class="muted small"></div>
+        <button id="logout-btn" class="btn ghost small-btn">Sign out</button>
+      </div>
+    </aside>
+    <main class="main-content">
+      <header class="topbar">
+        <h2 id="page-title">Overview</h2>
+        <button id="refresh-btn" class="btn ghost small-btn">Refresh</button>
+      </header>
+      <section id="tab-content" class="tab-content"></section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

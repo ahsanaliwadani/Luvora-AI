@@ -1,0 +1,22 @@
+[Unit]
+Description=Luvora AI Telegram Bot (Polling Mode)
+After=network-online.target ollama.service luvora-ai.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=luvora
+Group=luvora
+WorkingDirectory=/opt/luvora-ai
+EnvironmentFile=/opt/luvora-ai/.env
+ExecStart=/opt/luvora-ai/.venv/bin/python -m app.telegram.bot
+Restart=always
+RestartSec=5
+MemoryMax=512M
+StandardOutput=append:/opt/luvora-ai/data/logs/bot.log
+StandardError=append:/opt/luvora-ai/data/logs/bot.err.log
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
