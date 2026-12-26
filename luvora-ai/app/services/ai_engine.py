@@ -41,42 +41,14 @@ RECOMMENDED_MODELS: list[dict[str, Any]] = [
         "label": "Alina Custom (3B Anti-Gibberish)",
         "ram": "~2.10 GB",
         "speed": "Persona-Locked",
-        "strength": "Custom Modelfile: female Pakistani grammar + strict SMS rules",
+        "strength": "Custom Modelfile: strict language match + female grammar",
     },
     {
         "tag": "ryan-model:latest",
         "label": "Ryan Custom (3B Anti-Gibberish)",
         "ram": "~2.10 GB",
         "speed": "Persona-Locked",
-        "strength": "Custom Modelfile: male Pakistani grammar + strict SMS rules",
-    },
-    {
-        "tag": "llama3.2:1b-instruct-q4_K_M",
-        "label": "Llama 3.2 · 1B Instruct",
-        "ram": "~0.85 GB",
-        "speed": "Ultra-Fast",
-        "strength": "Very warm, natural English texting rhythm",
-    },
-    {
-        "tag": "smollm2:1.7b",
-        "label": "SmolLM2 · 1.7B",
-        "ram": "~1.20 GB",
-        "speed": "Fast",
-        "strength": "Playful expressive English dialogue",
-    },
-    {
-        "tag": "gemma2:2b-instruct-q4_K_M",
-        "label": "Gemma 2 · 2B Instruct",
-        "ram": "~1.70 GB",
-        "speed": "Balanced",
-        "strength": "Descriptive cozy storytelling & witty banter",
-    },
-    {
-        "tag": "llama3.2:3b-instruct-q4_K_M",
-        "label": "Llama 3.2 · 3B Instruct",
-        "ram": "~2.10 GB",
-        "speed": "Rich RP",
-        "strength": "Deep emotional nuance & high English consistency",
+        "strength": "Custom Modelfile: strict language match + male grammar",
     },
 ]
 
@@ -345,16 +317,12 @@ class OllamaAIEngine:
             return self.primary_model
         if self.fallback_model in installed and self.fallback_model not in _BLOCKED_FALLBACK_MODELS:
             return self.fallback_model
-        # Never auto-fallback to broken 0.5B model; prioritize clean multilingual models first
+        # Never auto-fallback to broken 0.5B model; prioritize clean 4-model stack
         for candidate in (
             "qwen2.5:3b-instruct-q4_K_M",
             "qwen2.5:1.5b-instruct-q4_K_M",
             "alina-model:latest",
             "ryan-model:latest",
-            "llama3.2:3b-instruct-q4_K_M",
-            "gemma2:2b-instruct-q4_K_M",
-            "smollm2:1.7b",
-            "llama3.2:1b-instruct-q4_K_M",
         ):
             if candidate in installed:
                 return candidate
@@ -522,7 +490,7 @@ class OllamaAIEngine:
                     "temperature": temperature_override if temperature_override is not None else self.temperature,
                     "top_p": self.top_p,
                     "top_k": 36,
-                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.15,
+                    "repeat_penalty": repeat_penalty_override if repeat_penalty_override is not None else 1.2,
                     "num_batch": 128,
                     "num_predict": max_tokens_override or self.max_tokens,
                     "num_ctx": self.num_ctx,

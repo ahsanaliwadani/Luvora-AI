@@ -24,6 +24,9 @@ DEFAULT_PLANS: list[dict[str, Any]] = [
         "allow_premium_characters": False,
         "monthly_credits": 0,
         "price_usd_cents": 0,
+        "price_pkr": 0,
+        "duration_days": 30,
+        "perks_text": "25 messages/day · Standard memory · Try Alina & Ryan",
     },
     {
         "code": "premium",
@@ -35,6 +38,9 @@ DEFAULT_PLANS: list[dict[str, Any]] = [
         "allow_premium_characters": True,
         "monthly_credits": 500,
         "price_usd_cents": 700,
+        "price_pkr": 1900,
+        "duration_days": 30,
+        "perks_text": "120 messages/day · Priority AI replies · Deep memory · All companions",
     },
     {
         "code": "admin",
@@ -46,6 +52,9 @@ DEFAULT_PLANS: list[dict[str, Any]] = [
         "allow_premium_characters": True,
         "monthly_credits": 5000,
         "price_usd_cents": 0,
+        "price_pkr": 0,
+        "duration_days": 365,
+        "perks_text": "Administrative tier",
     },
 ]
 
@@ -147,10 +156,66 @@ def get_today_usage(db: Session, user_id: str) -> UsageRecord:
 
 
 def check_daily_quota(db: Session, user_id: str) -> tuple[bool, int, int, Plan]:
-    plan, _ = get_active_plan_for_user(db, user_id)
+    plan, sub = get_active_plan_for_user(db, user_id)
     usage = get_today_usage(db, user_id)
-    remaining = max(0, plan.daily_message_limit - usage.messages_sent)
-    return remaining > 0, usage.messages_sent, plan.daily_message_limit, plan
+    bonus = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
+    effective_limit = int(plan.daily_message_limit) + max(0, bonus)
+    remaining = max(0, effective_limit - usage.messages_sent)
+    return remaining > 0, usage.messages_sent, effective_limit, plan
+
+
+def extend_or_grant_plan(
+    db: Session,
+    *,
+    user_id: str,
+    plan_code: str,
+    extend_days: int = 30,
+    bonus_messages: int = 0,
+    actor_admin_id: str | None = None,
+    provider: str = "admin_grant",
+) -> Subscription:
+    """Grant a plan, extend active expiry if already on the same paid plan, and optionally add bonus messages."""
+    plan = db.scalar(select(Plan).where(Plan.code == plan_code))
+    if not plan:
+        raise ValueError(f"Unknown plan code: {plan_code}")
+
+    now = datetime.now(timezone.utc)
+    _, active_sub = get_active_plan_for_user(db, user_id)
+    if active_sub and active_sub.plan_id == plan.id and plan_code != "free":
+        base = active_sub.expires_at if active_sub.expires_at else now
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        if base < now:
+            base = now
+        if extend_days > 0:
+            active_sub.expires_at = base + timedelta(days=int(extend_days))
+            active_sub.reminder_24h_sent_at = None
+        if bonus_messages:
+            active_sub.bonus_messages = max(0, int(active_sub.bonus_messages or 0) + int(bonus_messages))
+        db.flush()
+        write_audit_log(
+            db,
+            action="subscription.extended",
+            actor_type="admin" if actor_admin_id else "system",
+            actor_id=actor_admin_id or "system",
+            target_type="user",
+            target_id=user_id,
+            details={"plan_code": plan_code, "extend_days": extend_days, "bonus_messages": bonus_messages},
+        )
+        return active_sub
+
+    sub = assign_plan(
+        db,
+        user_id=user_id,
+        plan_code=plan_code,
+        days=max(1, int(extend_days or 30)),
+        actor_admin_id=actor_admin_id,
+        provider=provider,
+    )
+    if bonus_messages > 0:
+        sub.bonus_messages = max(0, int(bonus_messages))
+        db.flush()
+    return sub
 
 
 def record_usage(

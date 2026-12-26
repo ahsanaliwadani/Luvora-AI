@@ -33,7 +33,23 @@ DEFAULT_BILLING_CONFIG: dict[str, Any] = {
     "allow_promo_redemption": True,
     "allow_support_tickets": True,
     "default_order_days": 30,
+    "admin_telegram_ids": "",
+    "support_ai_model": "qwen2.5:1.5b-instruct-q4_K_M",
 }
+
+DEFAULT_SUPPORT_FAQ_KB = (
+    "English FAQ:\n"
+    "- Free Trial: Every new user gets a daily message limit to try Alina & Ryan privately.\n"
+    "- Upgrade: Tap 'Plans & Upgrade' -> pick plan -> choose JazzCash/EasyPaisa/SadaPay/NayaPay/Bank/USDT -> send payment screenshot or TRX ID. Verification takes 5-15 mins.\n"
+    "- Companions: Alina is your warm girlfriend persona; Ryan is your witty boyfriend persona. Each bot has separate private memory.\n"
+    "- Human Help: Use /human or tap 'Talk to Human Admin' anytime.\n\n"
+    "Roman Urdu FAQ:\n"
+    "- Payment ka tareeqa: 'Plans & Upgrade' kholen, apna plan aur JazzCash/EasyPaisa/SadaPay/NayaPay select karein, fee bhej kar screenshot ya TRX ID bhej dein. 5-15 minute mein VIP activate ho jata ha.\n"
+    "- Agar bot reply na de ya koi masla ho to /human bhej kar admin se seedhi baat karein.\n\n"
+    "اردو FAQ:\n"
+    "- پریمیم ایکٹیویشن: 'Plans & Upgrade' سے اپنا پلان منتخب کریں، ایزی پیسہ، جاز کیش یا بینک سے ادائیگی کر کے اسکرین شاٹ یا ٹرانزیکشن آئی ڈی بھیجیں۔ 5 سے 15 منٹ میں ایکٹیویشن ہو جائے گی۔\n"
+    "- اگر کوئی مسئلہ ہو تو /human لکھ کر ایڈمن سے رابطہ کریں۔"
+)
 
 DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
     {
@@ -42,7 +58,7 @@ DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
         "account_title": "Luvora AI Official",
         "account_number": "Set your EasyPaisa number in Admin -> Plans & Support",
         "currency": "PKR",
-        "instructions": "Transfer the fee via EasyPaisa app and reply with your 11-digit Transaction ID (TID).",
+        "instructions": "Transfer the fee via EasyPaisa app and reply with your 11-digit Transaction ID (TID) or screenshot.",
         "is_active": True,
         "sort_order": 1,
     },
@@ -52,9 +68,29 @@ DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
         "account_title": "Luvora AI Official",
         "account_number": "Set your JazzCash number in Admin -> Plans & Support",
         "currency": "PKR",
-        "instructions": "Send via JazzCash mobile account and reply with your TID / Reference number.",
+        "instructions": "Send via JazzCash mobile account and reply with your TID / screenshot.",
         "is_active": True,
         "sort_order": 2,
+    },
+    {
+        "id": "sadapay",
+        "name": "SadaPay",
+        "account_title": "Luvora AI Official",
+        "account_number": "Set your SadaPay number in Admin -> Plans & Support",
+        "currency": "PKR",
+        "instructions": "Send via SadaPay and upload your payment screenshot or Reference ID.",
+        "is_active": True,
+        "sort_order": 3,
+    },
+    {
+        "id": "nayapay",
+        "name": "NayaPay",
+        "account_title": "Luvora AI Official",
+        "account_number": "Set your NayaPay ID/number in Admin -> Plans & Support",
+        "currency": "PKR",
+        "instructions": "Send via NayaPay and upload your payment screenshot or Reference ID.",
+        "is_active": True,
+        "sort_order": 4,
     },
     {
         "id": "bank",
@@ -62,9 +98,9 @@ DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
         "account_title": "Luvora AI Services",
         "account_number": "Set IBAN / Account # in Admin -> Plans & Support",
         "currency": "PKR / USD",
-        "instructions": "Complete IBFT/Raast transfer and share your bank reference ID.",
+        "instructions": "Complete IBFT/Raast transfer and share your bank reference ID or screenshot.",
         "is_active": True,
-        "sort_order": 3,
+        "sort_order": 5,
     },
     {
         "id": "usdt",
@@ -72,9 +108,9 @@ DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
         "account_title": "Binance Pay / TRC20",
         "account_number": "Set Wallet / Binance ID in Admin -> Plans & Support",
         "currency": "USDT",
-        "instructions": "Send USDT on TRC20 or Binance Pay and reply with your TxID / Order ID.",
+        "instructions": "Send USDT on TRC20 or Binance Pay and reply with your TxID / Order ID or screenshot.",
         "is_active": True,
-        "sort_order": 4,
+        "sort_order": 6,
     },
 ]
 
@@ -236,6 +272,8 @@ def get_billing_config(db: Session) -> dict[str, Any]:
     cfg["allow_promo_redemption"] = bool(cfg.get("allow_promo_redemption", True))
     cfg["allow_support_tickets"] = bool(cfg.get("allow_support_tickets", True))
     cfg["default_order_days"] = max(1, min(365, int(cfg.get("default_order_days") or 30)))
+    cfg["admin_telegram_ids"] = strip_invisible_chars(str(cfg.get("admin_telegram_ids") or "")).strip()[:240]
+    cfg["support_ai_model"] = strip_invisible_chars(str(cfg.get("support_ai_model") or "qwen2.5:1.5b-instruct-q4_K_M")).strip()[:80]
     return cfg
 
 
@@ -247,6 +285,10 @@ def save_billing_config(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
         cfg["payment_instructions"] = strip_invisible_chars(str(updates["payment_instructions"] or ""))[:1500]
     if "support_welcome" in updates:
         cfg["support_welcome"] = strip_invisible_chars(str(updates["support_welcome"] or ""))[:800]
+    if "admin_telegram_ids" in updates:
+        cfg["admin_telegram_ids"] = strip_invisible_chars(str(updates["admin_telegram_ids"] or "")).strip()[:240]
+    if "support_ai_model" in updates:
+        cfg["support_ai_model"] = strip_invisible_chars(str(updates["support_ai_model"] or "")).strip()[:80]
     for flag in ("allow_order_submissions", "allow_promo_redemption", "allow_support_tickets"):
         if flag in updates:
             cfg[flag] = bool(updates[flag])
@@ -266,6 +308,155 @@ def save_billing_config(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+def get_admin_telegram_ids(db: Session) -> set[int]:
+    """Combine ADMIN_TELEGRAM_IDS from .env and billing_config DB setting."""
+    from app.config import get_settings
+
+    ids = set(get_settings().admin_telegram_id_set())
+    cfg = get_billing_config(db)
+    for part in str(cfg.get("admin_telegram_ids") or "").replace(";", ",").split(","):
+        raw = part.strip()
+        if not raw:
+            continue
+        try:
+            ids.add(int(raw))
+        except ValueError:
+            continue
+    return ids
+
+
+def get_support_faq_kb(db: Session) -> dict[str, Any]:
+    row = db.get(SystemSetting, "support_faq_kb")
+    if not row or not row.value_json:
+        return {"knowledge_text": DEFAULT_SUPPORT_FAQ_KB, "persona_note": "Friendly, concise, helpful customer support agent.", "updated_at": None}
+    try:
+        parsed = json.loads(row.value_json)
+        if isinstance(parsed, dict):
+            return {
+                "knowledge_text": str(parsed.get("knowledge_text") or DEFAULT_SUPPORT_FAQ_KB),
+                "persona_note": str(parsed.get("persona_note") or "Friendly, concise, helpful customer support agent."),
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+    except json.JSONDecodeError:
+        pass
+    return {"knowledge_text": DEFAULT_SUPPORT_FAQ_KB, "persona_note": "Friendly, concise, helpful customer support agent.", "updated_at": None}
+
+
+def save_support_faq_kb(db: Session, *, knowledge_text: str, persona_note: str = "") -> dict[str, Any]:
+    payload = {
+        "knowledge_text": strip_invisible_chars(str(knowledge_text or "")).strip()[:8000],
+        "persona_note": strip_invisible_chars(str(persona_note or "")).strip()[:800],
+    }
+    row = db.get(SystemSetting, "support_faq_kb")
+    if not row:
+        row = SystemSetting(
+            key="support_faq_kb",
+            category="support",
+            description="Trilingual FAQ & billing knowledge base for the Luvora Support AI bot",
+        )
+        db.add(row)
+    row.value_json = json.dumps(payload, ensure_ascii=False)
+    db.flush()
+    return {**payload, "updated_at": row.updated_at.isoformat() if row.updated_at else None}
+
+
+def save_payment_proof_bytes(raw_bytes: bytes, *, extension: str = ".jpg") -> str:
+    """Persist validated payment proof image safely under upload_dir/proofs with a random UUID filename."""
+    import uuid
+    from pathlib import Path
+    from app.config import get_settings
+
+    ext = extension.lower() if extension.lower() in {".jpg", ".jpeg", ".png", ".webp"} else ".jpg"
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise ValueError("Screenshot must be 5 MB or smaller.")
+    if len(raw_bytes) < 32:
+        raise ValueError("Uploaded image appears empty or invalid.")
+
+    # Minimal magic-byte sanity validation
+    valid_magic = (
+        raw_bytes.startswith(b"\xff\xd8\xff")
+        or raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        or (raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP")
+    )
+    if not valid_magic:
+        raise ValueError("Only valid JPG, PNG, or WebP screenshots are accepted.")
+
+    base_dir = (Path(get_settings().upload_dir).resolve().parent / "proofs").resolve()
+    base_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"proof_{uuid.uuid4().hex}{ext}"
+    dest = (base_dir / filename).resolve()
+    if not str(dest).startswith(str(base_dir) + "/"):
+        raise ValueError("Invalid proof destination path.")
+    dest.write_bytes(raw_bytes)
+    return filename
+
+
+def resolve_payment_proof_path(filename: str) -> "Any":
+    """Return resolved Path inside private proofs directory (outside public /uploads) or None if unsafe/missing."""
+    from pathlib import Path
+    from app.config import get_settings
+
+    clean = Path(filename or "").name
+    if not clean or clean != (filename or "") or ".." in clean or "/" in clean or "\\" in clean:
+        return None
+    base_dir = (Path(get_settings().upload_dir).resolve().parent / "proofs").resolve()
+    target = (base_dir / clean).resolve()
+    if not str(target).startswith(str(base_dir) + "/") or not target.is_file():
+        return None
+    return target
+
+
+def evaluate_discount_coupon(
+    db: Session,
+    *,
+    raw_code: str,
+    plan_price_pkr: int,
+    plan_price_usd_cents: int,
+) -> dict[str, Any]:
+    """Validate a percent or flat_pkr discount coupon without consuming it until order creation."""
+    code_str = re_clean_code(raw_code)
+    if not code_str:
+        raise ValueError("Enter a valid coupon code.")
+    promo = db.scalar(select(PromoCode).where(PromoCode.code == code_str))
+    if not promo or not promo.is_active:
+        raise ValueError("Coupon code is invalid or inactive.")
+    now = datetime.now(timezone.utc)
+    if promo.expires_at is not None:
+        exp = promo.expires_at if promo.expires_at.tzinfo else promo.expires_at.replace(tzinfo=timezone.utc)
+        if exp <= now:
+            raise ValueError("This coupon code has expired.")
+    if promo.used_count >= promo.max_uses:
+        raise ValueError("This coupon code has reached its usage limit.")
+
+    d_type = (getattr(promo, "discount_type", "") or "").lower()
+    if d_type not in {"percent", "flat_pkr"}:
+        if promo.reward_type in {"percent", "flat_pkr"}:
+            d_type = promo.reward_type
+        else:
+            raise ValueError("Use /redeem for free-days or credits promo codes.")
+
+    d_val = max(0, int(getattr(promo, "discount_value", 0) or 0))
+    if d_type == "percent":
+        pct = max(1, min(100, d_val))
+        final_pkr = max(0, int(round(plan_price_pkr * (100 - pct) / 100)))
+        final_usd = max(0, int(round(plan_price_usd_cents * (100 - pct) / 100)))
+        label = f"{pct}% OFF"
+    else:
+        final_pkr = max(0, plan_price_pkr - d_val)
+        ratio = (final_pkr / plan_price_pkr) if plan_price_pkr > 0 else 1.0
+        final_usd = max(0, int(round(plan_price_usd_cents * ratio)))
+        label = f"Rs {d_val} OFF"
+
+    return {
+        "code": promo.code,
+        "discount_type": d_type,
+        "discount_value": d_val,
+        "discount_label": label,
+        "final_pkr": final_pkr,
+        "final_usd_cents": final_usd,
+    }
+
+
 def create_subscription_order(
     db: Session,
     *,
@@ -276,24 +467,67 @@ def create_subscription_order(
     duration_days: int = 30,
     payment_method: str = "manual",
     payment_reference: str = "",
+    proof_image_path: str = "",
     amount_label: str = "",
+    amount_pkr: int | None = None,
+    amount_usd_cents: int | None = None,
+    coupon_code: str = "",
+    discount_applied: str = "",
 ) -> SubscriptionOrder:
     plan = db.scalar(select(Plan).where(Plan.code == plan_code, Plan.is_active.is_(True)))
     if not plan:
         raise ValueError(f"Plan '{plan_code}' is not active.")
     ref = strip_invisible_chars(payment_reference).strip()[:255]
-    if len(ref) < 3:
-        raise ValueError("Please provide a valid payment reference / Transaction ID.")
+    if len(ref) < 3 and not proof_image_path:
+        raise ValueError("Please provide a valid payment reference / Transaction ID or screenshot.")
+    if not ref and proof_image_path:
+        ref = "SCREENSHOT_UPLOADED"
+
+    plan_pkr = int(getattr(plan, "price_pkr", 0) or 0)
+    plan_usd = int(plan.price_usd_cents or 0)
+    final_pkr = plan_pkr if amount_pkr is None else max(0, int(amount_pkr))
+    final_usd = plan_usd if amount_usd_cents is None else max(0, int(amount_usd_cents))
+
+    clean_coupon = re_clean_code(coupon_code) if coupon_code else ""
+    applied_note = strip_invisible_chars(discount_applied).strip()[:80]
+    if clean_coupon and not applied_note:
+        disc = evaluate_discount_coupon(
+            db,
+            raw_code=clean_coupon,
+            plan_price_pkr=plan_pkr,
+            plan_price_usd_cents=plan_usd,
+        )
+        final_pkr = disc["final_pkr"]
+        final_usd = disc["final_usd_cents"]
+        applied_note = disc["discount_label"]
+        promo_row = db.scalar(select(PromoCode).where(PromoCode.code == disc["code"]))
+        if promo_row:
+            promo_row.used_count = int(promo_row.used_count or 0) + 1
+
+    eff_days = int(duration_days or getattr(plan, "duration_days", 30) or 30)
+    eff_label = amount_label
+    if not eff_label:
+        parts = []
+        if final_pkr > 0:
+            parts.append(f"Rs {final_pkr}")
+        if final_usd > 0:
+            parts.append(f"${final_usd / 100:.2f}")
+        eff_label = " / ".join(parts) if parts else "Free"
 
     order = SubscriptionOrder(
         user_id=user_id,
         bot_key=bot_key,
         telegram_chat_id=telegram_chat_id,
         plan_code=plan.code,
-        duration_days=max(1, min(365, int(duration_days or 30))),
+        duration_days=max(1, min(365, eff_days)),
         payment_method=strip_invisible_chars(payment_method).strip()[:48] or "manual",
         payment_reference=ref,
-        amount_label=amount_label or (f"${plan.price_usd_cents / 100:.2f}" if plan.price_usd_cents else "Free"),
+        proof_image_path=strip_invisible_chars(proof_image_path).strip()[:255],
+        amount_label=eff_label,
+        amount_pkr=final_pkr,
+        amount_usd_cents=final_usd,
+        coupon_code=clean_coupon,
+        discount_applied=applied_note,
         status="pending",
     )
     db.add(order)
@@ -527,3 +761,235 @@ async def notify_telegram_user(
         except Exception as exc:
             logger.debug("Notify via bot '%s' failed for user %s: %s", key, user_id, exc)
     return False
+
+
+async def notify_telegram_user_all_bots(
+    app_state: Any,
+    db: Session,
+    *,
+    user_id: str,
+    fallback_chat_id: int | None,
+    text: str,
+) -> int:
+    """Deliver a confirmation receipt on Support Bot AND active Companion Bot(s) (Alina/Ryan)."""
+    tg_apps = getattr(app_state, "telegram_apps", None) or {}
+    chat_id = fallback_chat_id
+    if not chat_id:
+        acct = db.scalar(select(TelegramAccount).where(TelegramAccount.user_id == user_id))
+        chat_id = acct.chat_id if acct and acct.chat_id else (acct.telegram_user_id if acct else None)
+    if not chat_id:
+        return 0
+
+    delivered = 0
+    for key in ("support", "alina", "ryan", "default"):
+        tg_app = tg_apps.get(key)
+        if not tg_app:
+            continue
+        try:
+            await tg_app.bot.send_message(chat_id=chat_id, text=text)
+            delivered += 1
+        except Exception as exc:
+            logger.debug("Multi-bot receipt via '%s' skipped for %s: %s", key, user_id, exc)
+    return delivered
+
+
+async def notify_admin_telegram_order(
+    app_state: Any,
+    db: Session,
+    *,
+    order: SubscriptionOrder,
+    user: User,
+) -> int:
+    """Push instant Telegram approval card (+ proof screenshot if uploaded) to Admin Telegram IDs."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    admin_ids = get_admin_telegram_ids(db)
+    tg_apps = getattr(app_state, "telegram_apps", None) or {}
+    bot_app = tg_apps.get("support") or tg_apps.get("alina") or tg_apps.get("ryan") or tg_apps.get("default")
+    if not admin_ids or not bot_app:
+        return 0
+
+    acct = user.telegram_account
+    uname = f"@{acct.username}" if acct and acct.username else f"id:{acct.telegram_user_id if acct else user.id[:8]}"
+    caption = (
+        f"🆕 New Payment Request #{order.id[:8]}\n"
+        f"• User: {user.display_name} ({uname})\n"
+        f"• Plan: {order.plan_code.title()} ({order.duration_days}d)\n"
+        f"• Amount: {order.amount_label}"
+        + (f" ({order.discount_applied} via {order.coupon_code})" if order.coupon_code else "")
+        + f"\n• Method: {order.payment_method}\n"
+        f"• TRX / Ref: {order.payment_reference}"
+    )
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Approve & Activate", callback_data=f"adm:app:{order.id}"),
+                InlineKeyboardButton("❌ Reject", callback_data=f"adm:rej:{order.id}"),
+            ]
+        ]
+    )
+    proof_path = resolve_payment_proof_path(order.proof_image_path) if order.proof_image_path else None
+    sent = 0
+    for admin_chat_id in admin_ids:
+        try:
+            if proof_path is not None:
+                with open(proof_path, "rb") as fh:
+                    await bot_app.bot.send_photo(chat_id=admin_chat_id, photo=fh, caption=caption, reply_markup=markup)
+            else:
+                await bot_app.bot.send_message(chat_id=admin_chat_id, text=caption, reply_markup=markup)
+            sent += 1
+        except Exception as exc:
+            logger.debug("Admin order alert failed for %s: %s", admin_chat_id, exc)
+    return sent
+
+
+async def notify_admin_telegram_escalation(
+    app_state: Any,
+    db: Session,
+    *,
+    ticket: SupportTicket,
+    user: User,
+    recent_context: str = "",
+) -> int:
+    """Forward /human escalation alert with user context to Admin Telegram IDs."""
+    admin_ids = get_admin_telegram_ids(db)
+    tg_apps = getattr(app_state, "telegram_apps", None) or {}
+    bot_app = tg_apps.get("support") or tg_apps.get("alina") or tg_apps.get("ryan") or tg_apps.get("default")
+    if not admin_ids or not bot_app:
+        return 0
+
+    acct = user.telegram_account
+    uname = f"@{acct.username}" if acct and acct.username else f"id:{acct.telegram_user_id if acct else user.id[:8]}"
+    msg = (
+        f"🚨 Human Support Escalation #{ticket.id[:8]}\n"
+        f"• User: {user.display_name} ({uname})\n"
+        f"• Message: {ticket.message[:500]}\n"
+        + (f"\nRecent Bot Context:\n{recent_context[:400]}" if recent_context else "")
+        + "\n\nReply directly from Admin Panel -> Plans & Support -> Tickets."
+    )
+    sent = 0
+    for admin_chat_id in admin_ids:
+        try:
+            await bot_app.bot.send_message(chat_id=admin_chat_id, text=msg)
+            sent += 1
+        except Exception as exc:
+            logger.debug("Admin escalation alert failed for %s: %s", admin_chat_id, exc)
+    return sent
+
+
+async def build_support_ai_reply(
+    db: Session,
+    *,
+    user_message: str,
+    user_snapshot: str = "",
+    history: list[dict[str, str]] | None = None,
+    record_hits: bool = True,
+) -> dict[str, Any]:
+    """Shared trilingual AI helpdesk responder used by both Telegram Support Bot and Admin Test Studio."""
+    from app.config import get_settings
+    from app.services.ai_engine import ai_engine
+    from app.services.bot_registry import get_bot_runtime_config
+    from app.services.language import detect_language
+    from app.services.training_service import retrieve_training_context
+
+    settings = get_settings()
+    billing_cfg = get_billing_config(db)
+    sup_cfg = get_bot_runtime_config(db, "support")
+    faq_kb = get_support_faq_kb(db)
+    lang = detect_language(user_message)
+
+    plans = list(db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.price_usd_cents.asc())).all())
+    plans_summary = "; ".join(
+        f"{p.name}: {'Free' if (p.price_usd_cents == 0 and getattr(p, 'price_pkr', 0) == 0) else (f'Rs {p.price_pkr} / ${p.price_usd_cents / 100:.2f}' if getattr(p, 'price_pkr', 0) else f'${p.price_usd_cents / 100:.2f}')} ({getattr(p, 'duration_days', 30)}d, {p.daily_message_limit} msgs/day)"
+        for p in plans
+        if p.code != "admin"
+    )
+    methods = list_payment_methods(db, active_only=True)
+    methods_summary = "; ".join(
+        f"{m['name']} ({m.get('currency', '')}): {m.get('account_number', '')} [{m.get('account_title', '')}]"
+        for m in methods
+    )
+
+    retrieved = retrieve_training_context(
+        db,
+        bot_key="support",
+        query=user_message,
+        max_chunks=3,
+        max_chars=520,
+        record_hits=record_hits,
+    )
+    trained_text = retrieved.notes_text
+    trained_example = retrieved.matched_example
+
+    fallback_answer = (
+        f"• Available Plans: {plans_summary or 'Free & Premium'}\n"
+        + (f"• Payment Methods: {methods_summary}\n" if methods_summary else "")
+        + "Tap 'Plans & Upgrade' to pay, upload screenshot/TRX, or use /human for admin help!"
+    )
+
+    if trained_example and len(user_message) <= 75 and any(tok in trained_example[0].lower() for tok in user_message.lower().split() if len(tok) >= 3):
+        return {
+            "reply": trained_example[1],
+            "language": lang,
+            "model_used": "faq_match",
+            "latency_ms": 0,
+            "ok": True,
+        }
+
+    alina_u = f"@{settings.alina_bot_username.lstrip('@')}" if settings.alina_bot_username else "Alina"
+    ryan_u = f"@{settings.ryan_bot_username.lstrip('@')}" if settings.ryan_bot_username else "Ryan"
+
+    sys_lines = [
+        "You are Luvora AI's friendly, concise Customer Support & Subscription Assistant on Telegram.",
+        f"Tone: {faq_kb.get('persona_note') or 'Friendly, crisp, helpful.'}",
+        "Answer in 2-4 clear sentences using ONLY the verified platform facts below. Never invent prices, phone numbers, accounts, or poetic filler.",
+        f"Active Plans: {plans_summary or 'Free and Premium plans'}",
+        f"Active Payment Methods: {methods_summary or 'Use Plans & Upgrade button for details'}",
+        f"Companions: {alina_u} (Girlfriend bot) & {ryan_u} (Boyfriend bot) — separate private memory.",
+        "Payment flow: /plans -> pick plan -> pick method -> send payment screenshot or TRX ID -> Admin approves (usually 5-15 mins).",
+        "Human support: /human or 'Talk to Human Admin' button sends a ticket directly to the admin.",
+        "Promo/Coupon: /redeem CODE for free days/credits, or send coupon code during checkout.",
+    ]
+    if user_snapshot:
+        sys_lines.append(f"Live User Account: {user_snapshot}")
+    if faq_kb.get("knowledge_text"):
+        sys_lines.append(f"Official Support FAQ:\n{faq_kb['knowledge_text'][:1100]}")
+    bot_addon = str(sup_cfg.get("system_prompt_addon") or "").strip()
+    if bot_addon:
+        sys_lines.append(f"Admin Notes: {bot_addon[:280]}")
+    if trained_text:
+        sys_lines.append(f"Extra Training Knowledge: {trained_text[:450]}")
+
+    if lang == "roman_ur":
+        sys_lines.append("STRICT LANGUAGE: Reply 100% in natural Pakistani Roman Urdu. Do NOT use English sentences or poetic Hindi words like gulzaar/darya/jeevan/samay.")
+    elif lang == "ur":
+        sys_lines.append("STRICT LANGUAGE: Reply 100% in natural everyday Pakistani Urdu script (اردو).")
+    else:
+        sys_lines.append("STRICT LANGUAGE: Reply 100% in clear, friendly casual English.")
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": "\n".join(sys_lines)}]
+    for item in (history or [])[-4:]:
+        if isinstance(item, dict) and item.get("role") in {"user", "assistant"} and item.get("content"):
+            messages.append({"role": item["role"], "content": str(item["content"])[:260]})
+    messages.append({"role": "user", "content": user_message[:500]})
+
+    # Prefer configured support AI model (defaults to lightweight qwen2.5:1.5b-instruct-q4_K_M)
+    preferred_model = str(sup_cfg.get("model_override") or billing_cfg.get("support_ai_model") or "qwen2.5:1.5b-instruct-q4_K_M").strip()
+    model_override = preferred_model if preferred_model else None
+
+    try:
+        res = await ai_engine.generate_chat(
+            messages,
+            model_override=model_override,
+            max_tokens_override=120,
+            temperature_override=0.35,
+        )
+    except Exception as exc:
+        logger.warning("Support AI inference error: %s", exc)
+        res = None
+
+    if res and res.ok and res.content.strip():
+        return {"reply": res.content.strip(), "language": lang, "model_used": res.model_used, "latency_ms": res.latency_ms, "ok": True}
+    if trained_text:
+        return {"reply": f"ℹ️ {trained_text}\n\nNeed direct help? Tap 'Talk to Human Admin' (/human).", "language": lang, "model_used": "knowledge_fallback", "latency_ms": 0, "ok": False}
+    return {"reply": fallback_answer, "language": lang, "model_used": "db_fallback", "latency_ms": 0, "ok": False}

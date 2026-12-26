@@ -315,13 +315,12 @@ def test_recommended_models_and_tag_validation(db):
     from app.services.language import detect_language, language_instruction
 
     tags = {m["tag"] for m in RECOMMENDED_MODELS}
-    assert {
+    assert tags == {
         "qwen2.5:3b-instruct-q4_K_M",
         "qwen2.5:1.5b-instruct-q4_K_M",
         "alina-model:latest",
         "ryan-model:latest",
-        "llama3.2:1b-instruct-q4_K_M",
-    }.issubset(tags)
+    }
     assert "qwen2.5:0.5b-instruct-q4_K_M" not in tags
     assert validate_model_tag("qwen2.5:3b-instruct-q4_K_M") == "qwen2.5:3b-instruct-q4_K_M"
     assert validate_model_tag("alina-model:latest") == "alina-model:latest"
@@ -390,7 +389,7 @@ def test_admin_preference_gender_filter_catalog_and_brand_removed(client, db):
 
     catalog_resp = client.get("/api/admin/ai/catalog")
     assert catalog_resp.status_code == 200
-    assert len(catalog_resp.json()["recommended"]) >= 6
+    assert len(catalog_resp.json()["recommended"]) == 4
 
     female_resp = client.get("/api/admin/characters?gender=female")
     assert female_resp.status_code == 200

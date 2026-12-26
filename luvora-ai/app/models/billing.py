@@ -36,6 +36,9 @@ class Plan(Base):
     allow_premium_characters: Mapped[bool] = mapped_column(Boolean, default=False)
     monthly_credits: Mapped[int] = mapped_column(Integer, default=0)
     price_usd_cents: Mapped[int] = mapped_column(Integer, default=0)
+    price_pkr: Mapped[int] = mapped_column(Integer, default=0)
+    duration_days: Mapped[int] = mapped_column(Integer, default=30)
+    perks_text: Mapped[str] = mapped_column(Text, default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -59,6 +62,8 @@ class Subscription(Base):
     external_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    reminder_24h_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bonus_messages: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped["User"] = relationship("User", back_populates="subscriptions")

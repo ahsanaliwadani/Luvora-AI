@@ -7,6 +7,8 @@
     activeTab: "overview",
     userSearch: "",
     userStatus: "all",
+    userSegment: "all",
+    analyticsDays: 7,
     charSearch: "",
     charFilter: "all",
     convFlaggedOnly: false,
@@ -16,8 +18,32 @@
     orderFilter: "all",
     ticketFilter: "all",
     trainingBotFilter: "all_filter",
+    trainingSubTab: "library",
     cachedChars: [],
   };
+
+  function renderSvgBarChart(labels, values, colorHex) {
+    const safeVals = (values || []).map((v) => Math.max(0, Number(v) || 0));
+    const n = safeVals.length || 1;
+    const maxV = Math.max(1, ...safeVals);
+    const w = 320;
+    const h = 110;
+    const gap = n > 12 ? 2 : 6;
+    const barW = Math.max(3, (w - gap * (n - 1)) / n);
+    const bars = safeVals.map((v, idx) => {
+      const barH = v === 0 ? 2 : Math.max(6, Math.round((v / maxV) * (h - 14)));
+      const x = idx * (barW + gap);
+      const y = h - barH;
+      const lbl = labels && labels[idx] ? labels[idx] : "";
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH}" rx="2.5" fill="${colorHex}" opacity="${v === 0 ? "0.22" : "0.92"}"><title>${escapeHtml(lbl)}: ${v}</title></rect>`;
+    }).join("");
+    const firstLbl = labels && labels.length ? labels[0] : "";
+    const lastLbl = labels && labels.length ? labels[labels.length - 1] : "";
+    return `
+      <svg class="svg-bar-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>
+      <div class="chart-axis-labels"><span>${escapeHtml(firstLbl)}</span><span>${escapeHtml(lastLbl)}</span></div>
+    `;
+  }
 
   function updateNavBadges(pendingOrders, openTickets) {
     const badge = document.getElementById("nav-billing-badge");
@@ -48,55 +74,37 @@
       label: "Multilingual Qwen 3B ★",
       model: "qwen2.5:3b-instruct-q4_K_M",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 2048,
-      max_tokens: 90,
-      temperature: 0.45,
+      num_ctx: 1024,
+      max_tokens: 75,
+      temperature: 0.35,
       desc: "Best Roman Urdu + Urdu Nastaliq + EN · ~2.1 GB RAM",
     },
     {
       label: "Fast Backup Qwen 1.5B",
       model: "qwen2.5:1.5b-instruct-q4_K_M",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 2048,
-      max_tokens: 90,
-      temperature: 0.45,
+      num_ctx: 1024,
+      max_tokens: 75,
+      temperature: 0.35,
       desc: "Low-latency backup if 1 OCPU > 15s · ~1.15 GB RAM",
     },
     {
       label: "Alina Custom (3B Locked)",
       model: "alina-model:latest",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 2048,
-      max_tokens: 90,
-      temperature: 0.45,
-      desc: "Custom Modelfile: anti-gibberish female Pakistani tone",
+      num_ctx: 1024,
+      max_tokens: 75,
+      temperature: 0.35,
+      desc: "Custom Modelfile: strict language match + female grammar",
     },
     {
       label: "Ryan Custom (3B Locked)",
       model: "ryan-model:latest",
       fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 2048,
-      max_tokens: 90,
-      temperature: 0.45,
-      desc: "Custom Modelfile: anti-gibberish male Pakistani tone",
-    },
-    {
-      label: "Ultra-Fast Llama 1B (EN)",
-      model: "llama3.2:1b-instruct-q4_K_M",
-      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
       num_ctx: 1024,
-      max_tokens: 90,
-      temperature: 0.55,
-      desc: "Fast English casual texting · ~0.85 GB RAM",
-    },
-    {
-      label: "Rich Romance Llama 3B",
-      model: "llama3.2:3b-instruct-q4_K_M",
-      fallback: "qwen2.5:1.5b-instruct-q4_K_M",
-      num_ctx: 2048,
-      max_tokens: 110,
-      temperature: 0.55,
-      desc: "Deep English girlfriend/boyfriend tone · ~2.1 GB RAM",
+      max_tokens: 75,
+      temperature: 0.35,
+      desc: "Custom Modelfile: strict language match + male grammar",
     },
   ];
 
@@ -400,10 +408,15 @@
 
   // ==================== OVERVIEW ====================
   async function renderOverview() {
-    const d = await api("/api/admin/overview");
+    const [d, ts] = await Promise.all([
+      api("/api/admin/overview"),
+      api(`/api/admin/analytics/timeseries?days=${state.analyticsDays || 7}`).catch(() => ({ days: 7, labels: [], new_users: [], daily_chats: [], revenue_pkr: [], totals: { new_users: 0, daily_chats: 0, revenue_pkr: 0, revenue_usd_cents: 0 } })),
+    ]);
     updateNavBadges(d.pending_orders, d.open_tickets);
     const r = d.ai.resources;
-    const avgLatency = d.ai.metrics && d.ai.metrics.avg_latency_ms != null ? `${d.ai.metrics.avg_latency_ms} ms` : "No calls yet";
+    const avgLatency = d.avg_latency_ms != null ? `${d.avg_latency_ms} ms` : (d.ai.metrics && d.ai.metrics.avg_latency_ms != null ? `${d.ai.metrics.avg_latency_ms} ms` : "No calls yet");
+    const revPkr = Number(d.today_revenue_pkr || 0).toLocaleString();
+    const revUsd = ((Number(d.today_revenue_usd_cents || 0)) / 100).toFixed(2);
 
     els.tabContent.innerHTML = `
       <div class="kpi-grid">
@@ -412,20 +425,47 @@
           <div class="kpi-value">${d.total_users}</div>
           <div class="kpi-sub">${d.active_users_24h} active in 24h</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Messages Today</div>
-          <div class="kpi-value">${d.today_messages}</div>
-          <div class="kpi-sub">${d.total_messages} total · ${d.enabled_characters} chars active</div>
+        <div class="kpi-card clickable" data-jump-users="vip" title="View Active VIP Subscribers">
+          <div class="kpi-label">Active VIP Subscribers</div>
+          <div class="kpi-value status-ok">${d.active_vip_count ?? 0}</div>
+          <div class="kpi-sub">${d.pending_orders ?? 0} pending approval(s)</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Local AI Engine</div>
-          <div class="kpi-value ${d.ai.ollama_reachable ? "status-ok" : "status-err"}">${d.ai.ollama_reachable ? "Online" : "Offline"}</div>
-          <div class="kpi-sub mono truncate">${escapeHtml(d.ai.active_model || d.ai.primary_model)}</div>
+          <div class="kpi-label">Today's Revenue</div>
+          <div class="kpi-value" style="font-size:21px;">Rs ${revPkr}</div>
+          <div class="kpi-sub">$${revUsd} USD · ${d.today_messages} msgs today</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">RAM Usage</div>
-          <div class="kpi-value">${r.ram_percent}%</div>
-          <div class="kpi-sub">${r.ram_used_mb} / ${r.ram_total_mb} MB</div>
+          <div class="kpi-label">AI Engine &amp; RAM</div>
+          <div class="kpi-value ${d.ai.ollama_reachable ? "status-ok" : "status-err"}" style="font-size:20px;">${d.ai.ollama_reachable ? "Online" : "Offline"} · ${r.ram_percent}%</div>
+          <div class="kpi-sub mono truncate">${escapeHtml(d.ai.active_model || d.ai.primary_model)} · CPU ${r.cpu_percent}%</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Growth &amp; Revenue Analytics (${ts.days}-Day)</h3>
+            <div class="card-sub">Live trends for new Telegram signups, chat volume, and approved PKR revenue.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Analytics range">
+            <button type="button" class="seg-btn ${(state.analyticsDays || 7) === 7 ? "active" : ""}" data-ts-days="7">7 Days</button>
+            <button type="button" class="seg-btn ${(state.analyticsDays || 7) === 30 ? "active" : ""}" data-ts-days="30">30 Days</button>
+          </div>
+        </div>
+        <div class="chart-grid-3">
+          <div class="chart-box">
+            <div class="chart-box-head"><span class="chart-box-title">New Users</span><span class="chart-box-total">${ts.totals.new_users}</span></div>
+            ${renderSvgBarChart(ts.labels, ts.new_users, "#a78bfa")}
+          </div>
+          <div class="chart-box">
+            <div class="chart-box-head"><span class="chart-box-title">Daily Active Chats</span><span class="chart-box-total">${ts.totals.daily_chats}</span></div>
+            ${renderSvgBarChart(ts.labels, ts.daily_chats, "#38bdf8")}
+          </div>
+          <div class="chart-box">
+            <div class="chart-box-head"><span class="chart-box-title">Revenue (PKR)</span><span class="chart-box-total">Rs ${Number(ts.totals.revenue_pkr || 0).toLocaleString()}</span></div>
+            ${renderSvgBarChart(ts.labels, ts.revenue_pkr, "#34d399")}
+          </div>
         </div>
       </div>
 
@@ -578,6 +618,18 @@
     els.tabContent.querySelectorAll("[data-jump-tab]").forEach((el) => {
       el.addEventListener("click", () => switchTab(el.dataset.jumpTab));
     });
+    els.tabContent.querySelectorAll("[data-jump-users]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.userSegment = el.dataset.jumpUsers || "all";
+        switchTab("users");
+      });
+    });
+    els.tabContent.querySelectorAll("[data-ts-days]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.analyticsDays = Number(btn.dataset.tsDays || 7);
+        renderOverview();
+      });
+    });
 
     els.tabContent.querySelectorAll("[data-toggle-bot]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -664,13 +716,22 @@
         <div class="broadcast-grid">
           <form id="broadcast-form" class="form-stack">
             <input type="hidden" name="bot_key" id="bc-bot-key" value="${escapeHtml(state.broadcastBot)}" />
-            <div class="form-grid-2">
+            <div class="form-grid-3">
               <label class="field">
-                <span>Audience</span>
+                <span>User Segment</span>
+                <select name="segment" id="bc-segment">
+                  <option value="all" selected>All Users</option>
+                  <option value="free">Free Users Only</option>
+                  <option value="expired_vip">Expired VIPs</option>
+                  <option value="active_vip">Active VIPs</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Recency</span>
                 <select name="audience" id="bc-audience">
-                  <option value="all" selected>All Active Users</option>
-                  <option value="active_7d">Active in Last 7 Days</option>
-                  <option value="active_24h">Active in Last 24 Hours</option>
+                  <option value="all" selected>Any Time</option>
+                  <option value="active_7d">Active 7 Days</option>
+                  <option value="active_24h">Active 24 Hours</option>
                 </select>
               </label>
               <label class="field">
@@ -679,6 +740,21 @@
                   <option value="plain" selected>Plain Text</option>
                   <option value="HTML">HTML (&lt;b&gt;, &lt;i&gt;, &lt;a&gt;)</option>
                 </select>
+              </label>
+            </div>
+
+            <div class="form-grid-3">
+              <label class="field">
+                <span>Image URL (optional)</span>
+                <input name="image_url" id="bc-image-url" type="url" placeholder="https://.../banner.jpg" />
+              </label>
+              <label class="field">
+                <span>CTA Button Text (optional)</span>
+                <input name="cta_text" id="bc-cta-text" maxlength="64" placeholder="Upgrade Now" />
+              </label>
+              <label class="field">
+                <span>CTA Button URL</span>
+                <input name="cta_url" id="bc-cta-url" type="url" placeholder="https://t.me/..." />
               </label>
             </div>
 
@@ -697,7 +773,7 @@
 
             <label class="field">
               <span>Announcement Text</span>
-              <textarea id="bc-message" name="message" minlength="3" maxlength="1500" rows="4" placeholder="Write a message for your Telegram users (English, Urdu, or Roman Urdu)..."></textarea>
+              <textarea id="bc-message" name="message" minlength="3" maxlength="1500" rows="4" placeholder="Write a message for your Telegram users (English, Urdu, or Roman Urdu)... Rate-limited ~20 msgs/sec."></textarea>
             </label>
 
             ${switchCardHtml({
@@ -951,14 +1027,15 @@
       const text = (bcMsg.value || "").trim() || "Preview message";
       const target = botKeyInput.value || "all";
       const audience = document.getElementById("bc-audience").value || "all";
+      const segment = document.getElementById("bc-segment").value || "all";
       try {
         const res = await api("/api/admin/telegram/broadcast", {
           method: "POST",
-          body: JSON.stringify({ message: text, bot_key: target, audience, dry_run: true }),
+          body: JSON.stringify({ message: text, bot_key: target, audience, segment, dry_run: true }),
         });
         const pb = res.per_bot_recipients || {};
         const breakdown = Object.entries(pb).map(([k, cnt]) => `${botLabel(k)}: ${cnt}`).join(" · ");
-        reachSummary.innerHTML = `<strong class="mono">${res.recipients}</strong> active delivery target(s)${breakdown ? ` <span class="mono">(${escapeHtml(breakdown)})</span>` : ""}.`;
+        reachSummary.innerHTML = `<strong class="mono">${res.recipients}</strong> active delivery target(s)${breakdown ? ` <span class="mono">(${escapeHtml(breakdown)})</span>` : ""} · Segment: <strong>${escapeHtml(segment.replace("_", " "))}</strong>.`;
       } catch (err) {
         if (!silentOnEmpty) reachSummary.innerHTML = `<span class="status-err">${escapeHtml(err.message)}</span>`;
       }
@@ -975,6 +1052,7 @@
     });
 
     document.getElementById("bc-audience").addEventListener("change", () => runBroadcastPreview(true));
+    document.getElementById("bc-segment").addEventListener("change", () => runBroadcastPreview(true));
 
     bcMsg.addEventListener("input", () => {
       bcCharCount.textContent = `${bcMsg.value.length} / 1500`;
@@ -998,14 +1076,20 @@
       const msg = String(fd.get("message") || "").trim();
       const botKey = String(fd.get("bot_key") || "all");
       const audience = String(fd.get("audience") || "all");
+      const segment = String(fd.get("segment") || "all");
+      const imageUrl = String(fd.get("image_url") || "").trim();
+      const ctaText = String(fd.get("cta_text") || "").trim();
+      const ctaUrl = String(fd.get("cta_url") || "").trim();
       const parseMode = String(fd.get("parse_mode") || "plain");
       const silent = Boolean(document.getElementById("bc-silent").checked);
 
       openModal(
         `Confirm Broadcast — ${botLabel(botKey)}`,
         `
-          <p class="soft" style="margin:0;">Deliver this message to active users on <strong>${escapeHtml(botLabel(botKey))}</strong> (${escapeHtml(audience.replace("_", " "))})?</p>
+          <p class="soft" style="margin:0;">Deliver this message to <strong>${escapeHtml(segment.replace("_", " "))}</strong> on <strong>${escapeHtml(botLabel(botKey))}</strong> (${escapeHtml(audience.replace("_", " "))}, rate-limited ~20 msgs/sec)?</p>
           <div class="msg-item"><div class="msg-body">${escapeHtml(msg)}</div></div>
+          ${imageUrl ? `<div class="muted small mono">Image: ${escapeHtml(imageUrl)}</div>` : ""}
+          ${ctaText && ctaUrl ? `<div class="muted small mono">CTA Button: [${escapeHtml(ctaText)}] → ${escapeHtml(ctaUrl)}</div>` : ""}
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="bc-cancel">Cancel</button>
             <button type="button" class="btn primary" id="bc-confirm">Send Broadcast Now</button>
@@ -1023,6 +1107,10 @@
                   message: msg,
                   bot_key: botKey,
                   audience,
+                  segment,
+                  image_url: imageUrl,
+                  cta_text: ctaText,
+                  cta_url: ctaUrl,
                   parse_mode: parseMode,
                   silent,
                   dry_run: false,
@@ -1276,6 +1364,7 @@
     const params = new URLSearchParams({
       q: state.userSearch,
       status_filter: state.userStatus,
+      segment: state.userSegment || "all",
       limit: "100",
     });
     const [d, plansResp] = await Promise.all([
@@ -1289,8 +1378,8 @@
     const rows = d.items.map((u) => `
       <tr>
         <td>
-          <div style="font-weight:600;">${escapeHtml(u.display_name || "User")}</div>
-          <div class="muted small mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : u.telegram_user_id || u.id.slice(0, 8))}</div>
+          <div style="font-weight:600;">${escapeHtml(u.display_name || "User")} ${u.is_vip ? `<span class="badge-chip accent">VIP</span>` : ""}</div>
+          <div class="muted small mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : u.telegram_user_id || u.id.slice(0, 8))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
         </td>
         <td><span class="${statusClass(u.status)}">${escapeHtml(u.status)}</span></td>
         <td>
@@ -1314,16 +1403,15 @@
           </select>
         </td>
         <td class="soft">${escapeHtml(u.selected_character || "—")}</td>
-        <td class="num">${u.messages_today} / ${u.daily_limit}</td>
+        <td class="num">${u.messages_today} / ${u.daily_limit}${u.bonus_messages ? ` <span class="muted small">(+${u.bonus_messages})</span>` : ""}</td>
         <td class="num">${u.credit_balance}</td>
         <td class="muted small nowrap">${escapeHtml(formatDate(u.last_active_at))}</td>
         <td>
           <div class="row-actions">
+            <button class="btn secondary small-btn" type="button" data-user-profile="${escapeHtml(u.id)}">Profile</button>
             <button class="btn ghost small-btn" type="button" data-credits-user="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}" data-user-bal="${u.credit_balance}">Credits</button>
-            <button class="btn ghost small-btn" type="button" data-reset-quota="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Reset Quota</button>
-            <button class="btn ghost small-btn" type="button" data-mem-user="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Memories</button>
-            <button class="btn ${u.status === "blocked" ? "secondary" : "danger"} small-btn" type="button" data-user-toggle="${escapeHtml(u.id)}" data-next-status="${u.status === "blocked" ? "active" : "blocked"}">${u.status === "blocked" ? "Unblock" : "Block"}</button>
-            <button class="btn ghost small-btn" type="button" data-user-export="${escapeHtml(u.id)}">Export</button>
+            <button class="btn ghost small-btn" type="button" data-reset-quota="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Reset</button>
+            <button class="btn ${u.status === "blocked" ? "secondary" : "danger"} small-btn" type="button" data-user-toggle="${escapeHtml(u.id)}" data-next-status="${u.status === "blocked" ? "active" : "blocked"}">${u.status === "blocked" ? "Unban" : "Ban"}</button>
           </div>
         </td>
       </tr>
@@ -1334,8 +1422,8 @@
         <div class="toolbar" style="margin-bottom:14px;">
           <div class="toolbar-group">
             <input id="user-search-input" class="search-input" type="search" placeholder="Search name, @username..." value="${escapeHtml(state.userSearch)}" />
-            <div class="segmented" role="group" aria-label="Filter users by status">
-              ${["all", "active", "suspended", "blocked"].map((s) => `<button type="button" class="seg-btn ${state.userStatus === s ? "active" : ""}" data-status-filter="${s}">${s[0].toUpperCase() + s.slice(1)}</button>`).join("")}
+            <div class="segmented" role="group" aria-label="Filter users by segment">
+              ${[["all", "All"], ["free", "Free"], ["vip", "VIP"], ["expired", "Expired"], ["banned", "Banned"]].map(([val, lbl]) => `<button type="button" class="seg-btn ${(state.userSegment || "all") === val ? "active" : ""}" data-segment-filter="${val}">${lbl}</button>`).join("")}
             </div>
           </div>
           <div class="toolbar-group">
@@ -1374,10 +1462,80 @@
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => renderUsers(), 280);
     });
-    els.tabContent.querySelectorAll("[data-status-filter]").forEach((btn) => {
+    els.tabContent.querySelectorAll("[data-segment-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.userStatus = btn.dataset.statusFilter;
+        state.userSegment = btn.dataset.segmentFilter || "all";
+        state.userStatus = "all";
         renderUsers();
+      });
+    });
+    els.tabContent.querySelectorAll("[data-user-profile]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const u = d.items.find((x) => x.id === btn.dataset.userProfile);
+        if (!u) return;
+        openModal(
+          `User Profile — ${u.display_name || "User"}`,
+          `
+            <div class="profile-meta-grid">
+              <div class="profile-stat"><div class="profile-stat-label">Active Plan</div><div class="profile-stat-val">${escapeHtml((u.plan_name || u.plan).toUpperCase())}</div></div>
+              <div class="profile-stat"><div class="profile-stat-label">Usage Today</div><div class="profile-stat-val">${u.messages_today} / ${u.daily_limit}</div></div>
+              <div class="profile-stat"><div class="profile-stat-label">Bonus Msgs</div><div class="profile-stat-val">+${u.bonus_messages || 0}</div></div>
+              <div class="profile-stat"><div class="profile-stat-label">Referrals</div><div class="profile-stat-val">${u.referral_count || 0}</div></div>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span class="kv-key">Telegram</span><span class="kv-val mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || "—"))}</span></div>
+              <div class="kv-row"><span class="kv-key">Plan Expiry</span><span class="kv-val mono">${u.subscription_expires_at ? escapeHtml(formatDate(u.subscription_expires_at)) : "No expiry / Free"}</span></div>
+              <div class="kv-row"><span class="kv-key">Credits</span><span class="kv-val mono">${u.credit_balance}</span></div>
+            </div>
+            <form id="grant-plan-form" class="form-stack" style="padding-top:10px;border-top:1px solid var(--border);">
+              <strong style="font-size:13px;">Manual Grant / Extend Days / Bonus Messages</strong>
+              <div class="form-grid-3">
+                <label class="field"><span>Plan</span>
+                  <select name="plan_code">${planOpts.map((p) => `<option value="${escapeHtml(p.code)}" ${u.plan === p.code ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}</select>
+                </label>
+                <label class="field"><span>Extend Days</span><input type="number" name="extend_days" min="0" max="3650" value="30" /></label>
+                <label class="field"><span>+Bonus Msgs/Day</span><input type="number" name="bonus_messages" min="0" max="5000" value="0" /></label>
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn ghost" id="up-memories">Memories</button>
+                <button type="button" class="btn ghost" id="up-export">Export JSON</button>
+                <button type="submit" class="btn primary">Grant / Extend Plan</button>
+              </div>
+            </form>
+          `,
+          (body) => {
+            body.querySelector("#up-memories").addEventListener("click", () => openMemoryInspector(u.id, u.display_name || "User"));
+            body.querySelector("#up-export").addEventListener("click", async () => {
+              const data = await api(`/api/admin/users/${u.id}/export`);
+              const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `luvora-user-${u.id}.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+            });
+            body.querySelector("#grant-plan-form").addEventListener("submit", async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.target);
+              try {
+                await api(`/api/admin/users/${u.id}/grant-plan`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    plan_code: fd.get("plan_code"),
+                    extend_days: Number(fd.get("extend_days") || 0),
+                    bonus_messages: Number(fd.get("bonus_messages") || 0),
+                  }),
+                });
+                toast("Plan updated & bonus messages applied.", "ok");
+                closeModal();
+                renderUsers();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+          }
+        );
       });
     });
     els.tabContent.querySelectorAll("[data-plan-user]").forEach((sel) => {
@@ -2829,11 +2987,121 @@
 
   // ==================== REAL-TIME .TXT TRAINING STUDIO ====================
   async function renderTraining() {
+    if (state.trainingSubTab === "support_kb") {
+      const kb = await api("/api/admin/support/knowledge");
+      els.tabContent.innerHTML = `
+        <div class="subtab-bar" role="tablist" aria-label="Training Studio sections">
+          <button type="button" class="subtab-btn" data-tr-subtab="library"><span>.txt Files &amp; Retrieval</span></button>
+          <button type="button" class="subtab-btn active" data-tr-subtab="support_kb"><span>Support Bot AI Knowledge &amp; Persona</span></button>
+        </div>
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Support Bot AI FAQ &amp; Billing Knowledge Base</h3>
+                <div class="card-sub">Edit official English, Urdu (اردو), and Roman Urdu answers used live by the Support Bot AI.</div>
+              </div>
+            </div>
+            <form id="sup-kb-form" class="form-stack">
+              <label class="field">
+                <span>Support Agent Persona &amp; Tone</span>
+                <input name="persona_note" value="${escapeHtml(kb.persona_note || "")}" placeholder="Friendly, concise, helpful customer support agent." />
+              </label>
+              <label class="field">
+                <span>Trilingual FAQ &amp; Policies (EN / Roman Urdu / اردو)</span>
+                <textarea name="knowledge_text" rows="12" maxlength="8000">${escapeHtml(kb.knowledge_text || "")}</textarea>
+              </label>
+              <button type="submit" class="btn primary">Save Support Bot Knowledge</button>
+            </form>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Test Support Bot AI Reply (Live)</h3>
+                <div class="card-sub">Preview exact replies grounded in live plans, payment accounts, and your FAQ knowledge above.</div>
+              </div>
+            </div>
+            <form id="sup-kb-test-form" class="form-stack">
+              <label class="field">
+                <span>Test User Question</span>
+                <textarea id="sup-test-msg" rows="3" placeholder="e.g. Easypaisa se payment kaise karni ha? / How do I upgrade? / ادائیگی کا طریقہ بتائیں"></textarea>
+              </label>
+              <div class="quick-chip-row">
+                <button type="button" class="btn ghost small-btn" data-sup-sample="Easypaisa se payment kaise karni ha?">Roman Urdu</button>
+                <button type="button" class="btn ghost small-btn" data-sup-sample="How much is the Premium plan and how do I pay?">English</button>
+                <button type="button" class="btn ghost small-btn" data-sup-sample="ادائیگی اور ایکٹیویشن کا طریقہ کیا ہے؟">Urdu</button>
+              </div>
+              <button type="submit" class="btn secondary" id="sup-test-btn">Run Live Support Reply</button>
+            </form>
+            <div id="sup-test-out" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      `;
+      els.tabContent.querySelectorAll("[data-tr-subtab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.trainingSubTab = btn.dataset.trSubtab || "library";
+          renderTraining();
+        });
+      });
+      els.tabContent.querySelectorAll("[data-sup-sample]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("sup-test-msg").value = btn.dataset.supSample || "";
+        });
+      });
+      document.getElementById("sup-kb-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api("/api/admin/support/knowledge", {
+            method: "PATCH",
+            body: JSON.stringify({
+              persona_note: fd.get("persona_note"),
+              knowledge_text: fd.get("knowledge_text"),
+            }),
+          });
+          toast("Support Bot FAQ knowledge saved live.", "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+      document.getElementById("sup-kb-test-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = (document.getElementById("sup-test-msg").value || "").trim();
+        const out = document.getElementById("sup-test-out");
+        const btn = document.getElementById("sup-test-btn");
+        if (!msg) return;
+        btn.disabled = true;
+        btn.textContent = "Generating...";
+        try {
+          const res = await api("/api/admin/support/test-reply", {
+            method: "POST",
+            body: JSON.stringify({ message: msg }),
+          });
+          out.innerHTML = `
+            <div class="msg-item">
+              <div class="msg-head"><strong>Support AI (${escapeHtml(res.language)})</strong><span class="mono small">${escapeHtml(res.model_used)} · ${res.latency_ms}ms</span></div>
+              <div class="msg-body">${escapeHtml(res.reply)}</div>
+            </div>
+          `;
+        } catch (err) {
+          out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Run Live Support Reply";
+        }
+      });
+      return;
+    }
+
     const data = await api(`/api/admin/training/documents?bot_key=${encodeURIComponent(state.trainingBotFilter || "all_filter")}`);
     const docs = data.items || [];
     const sum = data.summary || { total_documents: 0, enabled_documents: 0, total_chunks: 0, total_hits: 0 };
 
     els.tabContent.innerHTML = `
+      <div class="subtab-bar" role="tablist" aria-label="Training Studio sections">
+        <button type="button" class="subtab-btn active" data-tr-subtab="library"><span>.txt Files &amp; Retrieval</span></button>
+        <button type="button" class="subtab-btn" data-tr-subtab="support_kb"><span>Support Bot AI Knowledge &amp; Persona</span></button>
+      </div>
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">Visible Files</div><div class="kpi-value">${sum.total_documents}</div><div class="kpi-sub">${sum.enabled_documents} active in real time</div></div>
         <div class="kpi-card"><div class="kpi-label">Indexed Snippets</div><div class="kpi-value">${sum.total_chunks}</div><div class="kpi-sub">Dialogue pairs &amp; knowledge chunks</div></div>
@@ -2995,6 +3263,13 @@
         </div>
       </div>
     `;
+
+    els.tabContent.querySelectorAll("[data-tr-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.trainingSubTab = btn.dataset.trSubtab || "library";
+        renderTraining();
+      });
+    });
 
     els.tabContent.querySelectorAll("[data-tr-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3277,6 +3552,15 @@
               <span>Support Bot Welcome Message</span>
               <textarea name="support_welcome" rows="2" maxlength="800">${escapeHtml(bCfg.support_welcome || "")}</textarea>
             </label>
+            <div class="form-grid-2">
+              <label class="field"><span>Admin Telegram IDs (comma-separated)</span><input name="admin_telegram_ids" value="${escapeHtml(bCfg.admin_telegram_ids || "")}" placeholder="e.g. 123456789" /></label>
+              <label class="field"><span>Support AI Model</span>
+                <select name="support_ai_model">
+                  <option value="qwen2.5:1.5b-instruct-q4_K_M" ${(bCfg.support_ai_model || "qwen2.5:1.5b-instruct-q4_K_M") === "qwen2.5:1.5b-instruct-q4_K_M" ? "selected" : ""}>Qwen 2.5 1.5B (Fast 3–5s)</option>
+                  <option value="qwen2.5:3b-instruct-q4_K_M" ${bCfg.support_ai_model === "qwen2.5:3b-instruct-q4_K_M" ? "selected" : ""}>Qwen 2.5 3B (Shared w/ Alina/Ryan)</option>
+                </select>
+              </label>
+            </div>
             <div class="switch-grid">
               ${switchCardHtml({ name: "allow_order_submissions", title: "Allow Payment Submissions", checked: bCfg.allow_order_submissions !== false })}
               ${switchCardHtml({ name: "allow_promo_redemption", title: "Allow Promo Redemption", checked: bCfg.allow_promo_redemption !== false })}
@@ -3292,8 +3576,8 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Subscription Payment Orders</h3>
-            <div class="card-sub">Verify TRX / payment references submitted through Telegram — approval upgrades the user &amp; sends confirmation live.</div>
+            <h3>Payments &amp; Proofs Queue</h3>
+            <div class="card-sub">Inspect uploaded payment screenshots &amp; TRX IDs — approval activates immediately and sends receipts on Support + Companion bots.</div>
           </div>
           <div class="segmented" role="group" aria-label="Filter payment orders">
             <button type="button" class="seg-btn ${state.orderFilter === "all" ? "active" : ""}" data-order-filter="all">All (${allOrders.length})</button>
@@ -3309,18 +3593,19 @@
                 <div>
                   <strong>${escapeHtml(o.user_name)}</strong>
                   <span class="muted small mono">${o.telegram_username ? `@${escapeHtml(o.telegram_username)}` : ""} · ${escapeHtml(botLabel(o.bot_key))} · ${escapeHtml(formatDate(o.created_at))}</span>
-                  <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="badge-chip accent">${escapeHtml(o.payment_method)}</span></div>
+                  <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="badge-chip accent">${escapeHtml(o.payment_method)}</span> · Amount: <strong class="mono">${escapeHtml(o.amount_label || (o.amount_pkr ? `Rs ${o.amount_pkr}` : "—"))}</strong>${o.coupon_code ? ` <span class="badge-chip">${escapeHtml(o.coupon_code)}: ${escapeHtml(o.discount_applied)}</span>` : ""}</div>
                   <div class="muted small mono" style="margin-top:4px;">Ref / TRX: <strong style="color:var(--text);">${escapeHtml(o.payment_reference)}</strong></div>
                 </div>
                 <span class="${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status.toUpperCase())}</span>
               </div>
-              ${o.status === "pending" ? `
-                <div class="row-actions wrap">
+              <div class="row-actions wrap">
+                ${o.has_proof && o.proof_url ? `<button type="button" class="btn secondary small-btn" data-view-proof="${escapeHtml(o.proof_url)}" data-proof-title="${escapeHtml(o.user_name)} — #${escapeHtml(o.id.slice(0, 8))}">View Screenshot Proof</button>` : ""}
+                ${o.status === "pending" ? `
                   <button type="button" class="btn primary small-btn" data-order-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}">Quick Approve (${o.duration_days}d)</button>
                   <button type="button" class="btn secondary small-btn" data-order-custom-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}" data-order-user="${escapeHtml(o.user_name)}" data-order-plan="${escapeHtml(o.plan_code)}">Approve w/ Custom Days</button>
                   <button type="button" class="btn danger small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
-                </div>
-              ` : (o.admin_note ? `<div class="muted small">Admin Note: ${escapeHtml(o.admin_note)}</div>` : "")}
+                ` : (o.admin_note ? `<span class="muted small">Admin Note: ${escapeHtml(o.admin_note)}</span>` : "")}
+              </div>
             </div>
           `).join("") || `<div class="empty-state">No subscription orders match this filter.</div>`}
         </div>
@@ -3373,11 +3658,13 @@
         </div>
         <form id="promo-create-form" class="form-stack" style="margin-bottom:16px;">
           <div class="form-grid-3">
-            <label class="field"><span>Code</span><input name="code" placeholder="LUVORA30" required /></label>
-            <label class="field"><span>Reward</span>
+            <label class="field"><span>Code</span><input name="code" placeholder="LUVORA20" required /></label>
+            <label class="field"><span>Type</span>
               <select name="reward_type">
-                <option value="plan_days" selected>Plan Days</option>
+                <option value="plan_days" selected>Free Plan Days</option>
                 <option value="credits">Bonus Credits</option>
+                <option value="percent">% Checkout Discount</option>
+                <option value="flat_pkr">Flat PKR Discount</option>
               </select>
             </label>
             <label class="field"><span>Plan</span>
@@ -3387,21 +3674,31 @@
             </label>
           </div>
           <div class="form-grid-3">
-            <label class="field"><span>Days</span><input type="number" name="days" min="1" max="365" value="30" /></label>
-            <label class="field"><span>Bonus Credits</span><input type="number" name="credits_amount" min="0" max="50000" value="50" /></label>
+            <label class="field"><span>Discount Value (% or PKR)</span><input type="number" name="discount_value" min="0" max="100000" value="0" /></label>
+            <label class="field"><span>Days / Credits</span><input type="number" name="days" min="1" max="365" value="30" /></label>
             <label class="field"><span>Max Uses</span><input type="number" name="max_uses" min="1" max="10000" value="25" /></label>
           </div>
-          <button type="submit" class="btn primary small-btn">Create Promo Code</button>
+          <div class="form-grid-2">
+            <label class="field"><span>Bonus Credits (optional)</span><input type="number" name="credits_amount" min="0" max="50000" value="0" /></label>
+            <label class="field"><span>Expiry Date (optional)</span><input type="date" name="expires_at" /></label>
+          </div>
+          <button type="submit" class="btn primary small-btn">Create Promo / Coupon Code</button>
         </form>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Code</th><th>Reward</th><th class="num">Uses</th><th>Status</th><th>Action</th></tr></thead>
+            <thead><tr><th>Code</th><th>Reward / Discount</th><th class="num">Uses</th><th>Expiry</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>
-              ${promos.map((p) => `
+              ${promos.map((p) => {
+                let rewardTxt = `${escapeHtml(p.plan_code)} (${p.days}d${p.credits_amount ? ` +${p.credits_amount}cr` : ""})`;
+                if (p.reward_type === "credits") rewardTxt = `+${p.credits_amount} credits`;
+                else if (p.discount_type === "percent") rewardTxt = `${p.discount_value}% OFF checkout`;
+                else if (p.discount_type === "flat_pkr") rewardTxt = `Rs ${p.discount_value} OFF checkout`;
+                return `
                 <tr>
                   <td class="mono" style="font-weight:700;">${escapeHtml(p.code)}</td>
-                  <td class="small">${p.reward_type === "credits" ? `+${p.credits_amount} credits` : `${escapeHtml(p.plan_code)} (${p.days}d${p.credits_amount ? ` +${p.credits_amount}cr` : ""})`}</td>
+                  <td class="small">${rewardTxt}</td>
                   <td class="num mono">${p.used_count} / ${p.max_uses}</td>
+                  <td class="muted small mono">${p.expires_at ? escapeHtml(p.expires_at.slice(0, 10)) : "Never"}</td>
                   <td><span class="${p.is_active ? "status-ok" : "status-err"}">${p.is_active ? "Active" : "Paused"}</span></td>
                   <td>
                     <div class="row-actions">
@@ -3409,8 +3706,8 @@
                       <button type="button" class="btn danger small-btn" data-promo-delete="${escapeHtml(p.id)}">Del</button>
                     </div>
                   </td>
-                </tr>
-              `).join("") || `<tr><td colspan="5" class="empty-state">No promo codes created yet.</td></tr>`}
+                </tr>`;
+              }).join("") || `<tr><td colspan="6" class="empty-state">No promo or coupon codes created yet.</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -3420,7 +3717,7 @@
         <div class="card-head">
           <div>
             <h3>Subscription Plans &amp; Limits</h3>
-            <div class="card-sub">Edit daily quotas, context depth, pricing, and monthly credit bonuses.</div>
+            <div class="card-sub">Edit PKR/USD pricing, duration, daily quotas, context depth, and perks shown in Support Bot <span class="mono">/plans</span>.</div>
           </div>
           <button type="button" class="btn primary small-btn" id="new-plan-btn">+ New Plan</button>
         </div>
@@ -3430,11 +3727,11 @@
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
                   <strong style="font-size:15px;">${escapeHtml(p.name)}</strong>
-                  <div class="muted small mono">${escapeHtml(p.code)}</div>
+                  <div class="muted small mono">${escapeHtml(p.code)} · ${p.duration_days || 30}d</div>
                 </div>
-                <strong class="mono">${p.price_usd_cents ? `$${(p.price_usd_cents / 100).toFixed(2)}` : "Free"}</strong>
+                <strong class="mono">${(p.price_pkr || p.price_usd_cents) ? `${p.price_pkr ? `Rs ${p.price_pkr}` : ""}${p.price_pkr && p.price_usd_cents ? " / " : ""}${p.price_usd_cents ? `$${(p.price_usd_cents / 100).toFixed(2)}` : ""}` : "Free"}</strong>
               </div>
-              <div class="muted small">${escapeHtml(p.description || "No description")}</div>
+              <div class="muted small">${escapeHtml(p.perks_text || p.description || "No description")}</div>
               <div class="kv-list">
                 <div class="kv-row"><span class="kv-key">Daily Messages</span><span class="kv-val mono">${p.daily_message_limit}</span></div>
                 <div class="kv-row"><span class="kv-key">Monthly Credits</span><span class="kv-val mono">${p.monthly_credits}</span></div>
@@ -3591,6 +3888,8 @@
               default_order_days: Number(fd.get("default_order_days") || 30),
               payment_instructions: fd.get("payment_instructions"),
               support_welcome: fd.get("support_welcome"),
+              admin_telegram_ids: fd.get("admin_telegram_ids") || "",
+              support_ai_model: fd.get("support_ai_model") || "qwen2.5:1.5b-instruct-q4_K_M",
               allow_order_submissions: e.target.querySelector('[name="allow_order_submissions"]').checked,
               allow_promo_redemption: e.target.querySelector('[name="allow_promo_redemption"]').checked,
               allow_support_tickets: e.target.querySelector('[name="allow_support_tickets"]').checked,
@@ -3608,6 +3907,23 @@
       btn.addEventListener("click", () => {
         state.orderFilter = btn.dataset.orderFilter || "all";
         renderBilling();
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-view-proof]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openModal(
+          `Payment Screenshot — ${btn.dataset.proofTitle || "Proof"}`,
+          `
+            <img class="proof-preview-img" src="${escapeHtml(btn.dataset.viewProof)}" alt="Uploaded payment proof screenshot" />
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" id="proof-close-btn">Close</button>
+            </div>
+          `,
+          (body) => {
+            body.querySelector("#proof-close-btn").addEventListener("click", closeModal);
+          }
+        );
       });
     });
 
@@ -3803,13 +4119,15 @@
             body: JSON.stringify({
               code: fd.get("code"),
               reward_type: fd.get("reward_type"),
+              discount_value: Number(fd.get("discount_value") || 0),
               plan_code: fd.get("plan_code"),
               days: Number(fd.get("days") || 30),
               credits_amount: Number(fd.get("credits_amount") || 0),
               max_uses: Number(fd.get("max_uses") || 25),
+              expires_at: String(fd.get("expires_at") || "").trim(),
             }),
           });
-          toast("Promo code created.", "ok");
+          toast("Promo / coupon code created.", "ok");
           renderBilling();
         } catch (err) {
           toast(err.message, "err");
@@ -3934,7 +4252,10 @@
       memory_item_limit: 80,
       allow_premium_characters: true,
       monthly_credits: 250,
-      price_usd_cents: 999,
+      price_usd_cents: 700,
+      price_pkr: 1900,
+      duration_days: 30,
+      perks_text: "",
     };
     openModal(
       isEdit ? `Edit Plan — ${p.name}` : "Create New Plan",
@@ -3945,15 +4266,18 @@
             <label class="field"><span>Plan Name</span><input name="name" value="${escapeHtml(p.name)}" required /></label>
           </div>
           <label class="field"><span>Description</span><input name="description" value="${escapeHtml(p.description || "")}" /></label>
+          <label class="field"><span>Perks Summary (shown in /plans)</span><input name="perks_text" value="${escapeHtml(p.perks_text || "")}" placeholder="e.g. 120 msgs/day · Deep memory · VIP priority" /></label>
+          <div class="form-grid-3">
+            <label class="field"><span>Price (PKR)</span><input type="number" name="price_pkr" min="0" value="${p.price_pkr || 0}" /></label>
+            <label class="field"><span>Price (USD cents)</span><input type="number" name="price_usd_cents" min="0" value="${p.price_usd_cents}" /></label>
+            <label class="field"><span>Duration (Days)</span><input type="number" name="duration_days" min="1" max="3650" value="${p.duration_days || 30}" /></label>
+          </div>
           <div class="form-grid-3">
             <label class="field"><span>Daily Limit</span><input type="number" name="daily_message_limit" min="1" value="${p.daily_message_limit}" /></label>
-            <label class="field"><span>Price (cents)</span><input type="number" name="price_usd_cents" min="0" value="${p.price_usd_cents}" /></label>
             <label class="field"><span>Monthly Credits</span><input type="number" name="monthly_credits" min="0" value="${p.monthly_credits}" /></label>
-          </div>
-          <div class="form-grid-2">
             <label class="field"><span>Memory Limit</span><input type="number" name="memory_item_limit" min="5" value="${p.memory_item_limit}" /></label>
-            <label class="field"><span>Context Depth</span><input type="number" name="context_message_limit" min="2" max="40" value="${p.context_message_limit}" /></label>
           </div>
+          <label class="field"><span>Context Depth</span><input type="number" name="context_message_limit" min="2" max="40" value="${p.context_message_limit}" /></label>
           ${switchCardHtml({ name: "allow_premium_characters", title: "Unlock Premium Companions", checked: Boolean(p.allow_premium_characters) })}
           <div class="modal-actions">
             <button type="button" class="btn ghost" id="plan-cancel">Cancel</button>
@@ -3969,11 +4293,14 @@
           const payload = {
             name: fd.get("name"),
             description: fd.get("description"),
+            perks_text: fd.get("perks_text"),
             daily_message_limit: Number(fd.get("daily_message_limit")),
-            price_usd_cents: Number(fd.get("price_usd_cents")),
-            monthly_credits: Number(fd.get("monthly_credits")),
-            memory_item_limit: Number(fd.get("memory_item_limit")),
-            context_message_limit: Number(fd.get("context_message_limit")),
+            price_pkr: Number(fd.get("price_pkr") || 0),
+            price_usd_cents: Number(fd.get("price_usd_cents") || 0),
+            duration_days: Number(fd.get("duration_days") || 30),
+            monthly_credits: Number(fd.get("monthly_credits") || 0),
+            memory_item_limit: Number(fd.get("memory_item_limit") || 20),
+            context_message_limit: Number(fd.get("context_message_limit") || 8),
             allow_premium_characters: body.querySelector('[name="allow_premium_characters"]').checked,
           };
           try {

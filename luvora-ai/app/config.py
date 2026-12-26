@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     telegram_max_message_length: int = Field(default=4096, ge=256, le=4096)
     telegram_request_timeout: int = Field(default=20, ge=5, le=60)
     support_contact: str = "@luvora_support"
+    admin_telegram_ids: str = ""  # comma-separated numeric Telegram chat IDs for payment approvals & /human alerts
 
     # Local AI Engine (Ollama) — tuned for 1 OCPU / 6GB RAM (EN + Roman Urdu + Urdu)
     ollama_host: str = "http://127.0.0.1:11434"
@@ -66,11 +67,11 @@ class Settings(BaseSettings):
     ollama_max_retries: int = Field(default=1, ge=0, le=3)
     ollama_concurrency_limit: int = Field(default=1, ge=1, le=4)
     ollama_queue_max_size: int = Field(default=10, ge=1, le=100)
-    ollama_num_ctx: int = Field(default=2048, ge=256, le=8192)
+    ollama_num_ctx: int = Field(default=1024, ge=256, le=8192)
     ollama_num_threads: int = Field(default=0, ge=0, le=16)  # 0 = auto-detect host CPUs
-    ollama_temperature: float = Field(default=0.45, ge=0.0, le=2.0)
-    ollama_top_p: float = Field(default=0.85, ge=0.1, le=1.0)
-    ollama_max_tokens: int = Field(default=90, ge=32, le=1024)
+    ollama_temperature: float = Field(default=0.35, ge=0.0, le=2.0)
+    ollama_top_p: float = Field(default=0.8, ge=0.1, le=1.0)
+    ollama_max_tokens: int = Field(default=75, ge=32, le=1024)
     ollama_ram_warn_percent: int = Field(default=90, ge=50, le=98)
     ollama_keep_alive: str = "-1"
 
@@ -122,6 +123,18 @@ class Settings(BaseSettings):
     @property
     def allowed_hosts_list(self) -> list[str]:
         return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+    def admin_telegram_id_set(self) -> set[int]:
+        out: set[int] = set()
+        for part in (self.admin_telegram_ids or "").replace(";", ",").split(","):
+            raw = part.strip()
+            if not raw:
+                continue
+            try:
+                out.add(int(raw))
+            except ValueError:
+                continue
+        return out
 
     def bot_token_for(self, bot_key: str) -> str:
         key = (bot_key or "").strip().lower()

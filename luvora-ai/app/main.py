@@ -86,6 +86,10 @@ async def lifespan(app: FastAPI):
     # Warm up the active local AI model in the background so boot stays instant
     bg_tasks.append(asyncio.create_task(ai_engine.warmup()))
 
+    # Start subscription expiry reminders (24h warning) & auto-downgrade loop
+    from app.services.scheduler_service import subscription_scheduler_loop
+    bg_tasks.append(asyncio.create_task(subscription_scheduler_loop(app.state, interval_seconds=900)))
+
     yield
 
     for task in bg_tasks:

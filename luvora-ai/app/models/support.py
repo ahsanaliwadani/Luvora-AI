@@ -28,7 +28,12 @@ class SubscriptionOrder(Base):
     duration_days: Mapped[int] = mapped_column(Integer, default=30)
     payment_method: Mapped[str] = mapped_column(String(48), default="manual")
     payment_reference: Mapped[str] = mapped_column(String(255), default="")
+    proof_image_path: Mapped[str] = mapped_column(String(255), default="")
     amount_label: Mapped[str] = mapped_column(String(64), default="")
+    amount_pkr: Mapped[int] = mapped_column(Integer, default=0)
+    amount_usd_cents: Mapped[int] = mapped_column(Integer, default=0)
+    coupon_code: Mapped[str] = mapped_column(String(48), default="")
+    discount_applied: Mapped[str] = mapped_column(String(80), default="")
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending | approved | rejected
     admin_note: Mapped[str] = mapped_column(Text, default="")
     reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -41,7 +46,9 @@ class PromoCode(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     code: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
-    reward_type: Mapped[str] = mapped_column(String(24), default="plan_days")  # plan_days | credits
+    reward_type: Mapped[str] = mapped_column(String(24), default="plan_days")  # plan_days | credits | percent | flat_pkr
+    discount_type: Mapped[str] = mapped_column(String(24), default="none")  # none | percent | flat_pkr
+    discount_value: Mapped[int] = mapped_column(Integer, default=0)
     plan_code: Mapped[str] = mapped_column(String(32), default="premium")
     days: Mapped[int] = mapped_column(Integer, default=30)
     credits_amount: Mapped[int] = mapped_column(Integer, default=0)

@@ -1,7 +1,8 @@
-"""Dedicated Subscription & Support Telegram Bot handlers (/start, /plans, /redeem, /ticket, /status & Smart Support AI)."""
+"""Dedicated AI-Powered Subscription & Support Telegram Bot handlers (/start, /plans, /redeem, /ticket, /human, /status, Photo Proofs & Admin Approvals)."""
 
 from __future__ import annotations
 
+import html
 import logging
 from typing import Any
 
@@ -14,34 +15,53 @@ from app.config import get_settings
 from app.database import session_scope
 from app.models.billing import Plan
 from app.models.support import SubscriptionOrder, SupportTicket
-from app.security.sanitize import redact_secrets, strip_invisible_chars
-from app.services.ai_engine import ai_engine
+from app.models.user import User
+from app.security.sanitize import strip_invisible_chars
 from app.services.bot_registry import get_bot_runtime_config
 from app.services.conversation_service import get_or_register_telegram_user
-from app.services.language import detect_language
 from app.services.support_service import (
+    build_support_ai_reply,
     create_subscription_order,
     create_support_ticket,
+    evaluate_discount_coupon,
+    get_admin_telegram_ids,
     get_billing_config,
     get_payment_method,
     list_payment_methods,
+    notify_admin_telegram_escalation,
+    notify_admin_telegram_order,
+    notify_telegram_user_all_bots,
     redeem_promo_code,
+    review_subscription_order,
+    save_payment_proof_bytes,
 )
-from app.services.training_service import retrieve_training_context
 from app.services.usage_service import check_daily_quota, get_active_plan_for_user
 
 logger = logging.getLogger(__name__)
+
+
+def _format_plan_price(plan: Plan) -> str:
+    pkr = int(getattr(plan, "price_pkr", 0) or 0)
+    usd = int(plan.price_usd_cents or 0)
+    if pkr <= 0 and usd <= 0:
+        return "Free"
+    parts = []
+    if pkr > 0:
+        parts.append(f"Rs {pkr:,}")
+    if usd > 0:
+        parts.append(f"${usd / 100:.2f}")
+    return " / ".join(parts)
 
 
 def support_reply_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
             ["💎 Plans & Upgrade", "💳 Pay & Activate"],
-            ["🎟️ Redeem Promo", "🛟 Support Ticket"],
+            ["🎟️ Redeem Promo", "🧑‍💼 Talk to Human Admin"],
             ["📋 My Status", "💕 Companions"],
         ],
         resize_keyboard=True,
-        input_field_placeholder="Ask any question or choose an option...",
+        input_field_placeholder="Ask any question (EN / اردو / Roman Urdu)...",
     )
 
 
@@ -57,13 +77,14 @@ def support_home_inline_keyboard(
         for plan in plans:
             if plan.code in {"admin", "free"} or not plan.is_active:
                 continue
-            price_txt = f"${plan.price_usd_cents / 100:.2f}" if plan.price_usd_cents else "Activate"
-            rows.append([InlineKeyboardButton(f"💎 Upgrade to {plan.name} ({price_txt})", callback_data=f"sup:buy:{plan.code}")])
+            price_txt = _format_plan_price(plan)
+            days = int(getattr(plan, "duration_days", 30) or 30)
+            rows.append([InlineKeyboardButton(f"💎 {plan.name} · {days}d ({price_txt})", callback_data=f"sup:buy:{plan.code}")])
     row2: list[InlineKeyboardButton] = []
     if allow_promo:
         row2.append(InlineKeyboardButton("🎟️ Redeem Promo", callback_data="sup:redeem_prompt"))
     if allow_tickets:
-        row2.append(InlineKeyboardButton("🛟 Support Ticket", callback_data="sup:ticket_prompt"))
+        row2.append(InlineKeyboardButton("🧑‍💼 Talk to Human Admin", callback_data="sup:human_prompt"))
     if row2:
         rows.append(row2)
     rows.append(
@@ -82,6 +103,7 @@ def _cancel_keyboard(back_cb: str = "sup:home") -> InlineKeyboardMarkup:
 
 
 def _payment_methods_keyboard(plan_code: str, methods: list[dict[str, Any]]) -> InlineKeyboardMarkup:
+    """Exact signature preserved for automated tests and inline payment selection."""
     rows: list[list[InlineKeyboardButton]] = []
     for m in methods:
         curr = f" ({m['currency']})" if m.get("currency") else ""
@@ -98,12 +120,15 @@ def _format_plans_text(plans: list[Plan], active_plan: Plan, sub_expiry: str, bi
     for p in plans:
         if p.code == "admin" or not p.is_active:
             continue
-        price = "Free" if p.price_usd_cents == 0 else f"${p.price_usd_cents / 100:.2f} ({billing_cfg.get('currency_label', 'USD')})"
+        price = _format_plan_price(p)
         badge = " ✓ Current" if p.code == active_plan.code else ""
+        days = int(getattr(p, "duration_days", 30) or 30)
+        perks = str(getattr(p, "perks_text", "") or "").strip()
         lines.append(
-            f"• {p.name}{badge} — {price}\n"
-            f"  {p.daily_message_limit} msgs/day · {p.memory_item_limit} memories"
-            f"{' · Premium Companions Included' if p.allow_premium_characters else ''}"
+            f"• {p.name}{badge} — {price}"
+            + (f" ({days}d)" if p.code != "free" else "")
+            + f"\n  {p.daily_message_limit} msgs/day · {p.memory_item_limit} memories"
+            + (f" · {perks}" if perks else (" · Premium Companions Included" if p.allow_premium_characters else ""))
         )
 
     if methods:
@@ -115,6 +140,7 @@ def _format_plans_text(plans: list[Plan], active_plan: Plan, sub_expiry: str, bi
     pay_note = str(billing_cfg.get("payment_instructions") or "").strip()
     if pay_note:
         lines.append(f"\nℹ️ {pay_note}")
+    lines.append("\n📸 Tip: After paying, send your payment screenshot or TRX ID directly here!")
     return "\n".join(lines)
 
 
@@ -133,10 +159,10 @@ def _build_home_payload(db, user) -> tuple[str, InlineKeyboardMarkup]:
     text = (
         f"✨ {intro}\n\n"
         f"👤 Account: {user.display_name}\n"
-        f"💎 Plan: {plan.name} · Daily Quota: {used_today}/{daily_limit}\n"
+        f"💎 Plan: {plan.name} · Today: {used_today}/{daily_limit} msgs\n"
         f"🪙 Credits: {user.credit_balance}\n"
         f"💕 Companions: {alina_u} & {ryan_u}\n\n"
-        "Ask me any question right here in English, Urdu, or Roman Urdu, or choose an action below:"
+        "Ask me anything in English, اردو, or Roman Urdu — or choose an action below:"
     )
     markup = support_home_inline_keyboard(
         plans,
@@ -150,7 +176,7 @@ def _build_home_payload(db, user) -> tuple[str, InlineKeyboardMarkup]:
 def _build_status_text(db, user) -> str:
     _, used_today, daily_limit, plan = check_daily_quota(db, user.id)
     _, sub = get_active_plan_for_user(db, user.id)
-    expiry = sub.expires_at.strftime("%Y-%m-%d UTC") if sub and sub.expires_at else "No expiry"
+    expiry = sub.expires_at.strftime("%Y-%m-%d %H:%M UTC") if sub and sub.expires_at else "No expiry"
     orders = list(
         db.scalars(select(SubscriptionOrder).where(SubscriptionOrder.user_id == user.id).order_by(SubscriptionOrder.created_at.desc()).limit(3)).all()
     )
@@ -167,7 +193,8 @@ def _build_status_text(db, user) -> str:
     if orders:
         lines.append("\n🧾 Recent Payment Orders:")
         for o in orders:
-            lines.append(f"• #{o.id[:8]} · {o.plan_code.title()} ({o.payment_method}) — {o.status.upper()}")
+            proof_tag = " [Proof Attached]" if getattr(o, "proof_image_path", "") else ""
+            lines.append(f"• #{o.id[:8]} · {o.plan_code.title()} ({o.payment_method}) — {o.status.upper()}{proof_tag}")
     if tickets:
         lines.append("\n🎫 Recent Support Tickets:")
         for t in tickets:
@@ -175,6 +202,36 @@ def _build_status_text(db, user) -> str:
             lines.append(f"• #{t.id[:8]} [{t.status.upper()}]: {t.message[:70]}{reply_part}")
     if not orders and not tickets:
         lines.append("\nNo payment orders or support tickets yet.")
+    return "\n".join(lines)
+
+
+def _format_payment_instruction_html(plan: Plan | None, plan_code: str, method: dict[str, Any], coupon_info: dict[str, Any] | None = None) -> str:
+    if coupon_info:
+        price_parts = []
+        if coupon_info["final_pkr"] > 0:
+            price_parts.append(f"Rs {coupon_info['final_pkr']:,}")
+        if coupon_info["final_usd_cents"] > 0:
+            price_parts.append(f"${coupon_info['final_usd_cents'] / 100:.2f}")
+        price_txt = (" / ".join(price_parts) if price_parts else "Free") + f" ({coupon_info['discount_label']} via {coupon_info['code']})"
+    else:
+        price_txt = _format_plan_price(plan) if plan else plan_code.title()
+
+    lines = [
+        f"💳 <b>Pay via {html.escape(method['name'])}</b> ({html.escape(str(method.get('currency') or ''))})",
+        f"📦 Plan: <b>{html.escape(plan.name if plan else plan_code.title())}</b> — <b>{html.escape(price_txt)}</b>\n",
+    ]
+    if method.get("account_title"):
+        lines.append(f"• Account Title: <b>{html.escape(method['account_title'])}</b>")
+    if method.get("account_number"):
+        acct = html.escape(str(method["account_number"]))
+        lines.append(f"• Account / ID (tap to copy): <code>{acct}</code>")
+    if method.get("instructions"):
+        lines.append(f"\n📌 <b>Instructions:</b>\n{html.escape(method['instructions'])}")
+    lines.append(
+        "\n👇 <b>Next Step:</b> Send your <b>Payment Screenshot (photo)</b> (you can add TRX ID in the caption) "
+        "OR reply with your <b>Transaction ID (TRX / Reference)</b>.\n"
+        "<i>Verification is usually completed in 5–15 mins.</i>"
+    )
     return "\n".join(lines)
 
 
@@ -281,15 +338,33 @@ async def cmd_support_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not arg_msg:
         context.user_data["sup_state"] = "awaiting_ticket"
         await update.effective_message.reply_text(
-            "🛟 Write your question or issue in one message — our support team will reply right here:",
+            "🧑‍💼 Write your message for our Human Admin in one message — we'll escalate it straight to them and reply here:",
             reply_markup=_cancel_keyboard(),
         )
         return
+    await _submit_human_ticket(update, context, message_text=arg_msg, subject="Human Admin Request (/human)")
+
+
+async def cmd_support_human(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Direct human admin escalation (/human)."""
+    await cmd_support_ticket(update, context)
+
+
+async def _submit_human_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE, *, message_text: str, subject: str) -> None:
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    hist_lines = [
+        f"{h.get('role')}: {str(h.get('content') or '')[:120]}"
+        for h in list(context.user_data.get("sup_history") or [])[-4:]
+        if isinstance(h, dict)
+    ]
+    recent_ctx = "\n".join(hist_lines)
+    ticket_id = ""
+    notified_admins = 0
     with session_scope() as db:
         user, _ = get_or_register_telegram_user(
             db,
             telegram_user_id=update.effective_user.id,
-            chat_id=update.effective_chat.id if update.effective_chat else None,
+            chat_id=chat_id,
             username=update.effective_user.username,
             first_name=update.effective_user.first_name or "",
             bot_key="support",
@@ -299,16 +374,24 @@ async def cmd_support_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 db,
                 user_id=user.id,
                 bot_key="support",
-                telegram_chat_id=update.effective_chat.id if update.effective_chat else None,
-                subject="Telegram Support Request",
-                message=arg_msg,
+                telegram_chat_id=chat_id,
+                subject=subject,
+                message=message_text,
             )
-            await update.effective_message.reply_text(
-                f"✅ Ticket #{ticket.id[:8]} created! You will receive our reply directly in this chat.",
-                reply_markup=support_reply_keyboard(),
+            ticket_id = ticket.id
+            app_state = type("S", (), {"telegram_apps": {"support": context.application}})()
+            notified_admins = await notify_admin_telegram_escalation(
+                app_state, db, ticket=ticket, user=user, recent_context=recent_ctx
             )
         except ValueError as exc:
             await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=support_reply_keyboard())
+            return
+
+    extra = " Our admin has been notified instantly!" if notified_admins else " You will receive our reply directly in this chat."
+    await update.effective_message.reply_text(
+        f"✅ Ticket #{ticket_id[:8]} sent to Human Admin!{extra}",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 View My Tickets", callback_data="sup:status"), InlineKeyboardButton("🏠 Main Menu", callback_data="sup:home")]]),
+    )
 
 
 def _companions_payload() -> tuple[str, InlineKeyboardMarkup]:
@@ -321,7 +404,7 @@ def _companions_payload() -> tuple[str, InlineKeyboardMarkup]:
         "💕 Meet Our Luvora AI Companions\n\n"
         f"• Alina ({alina_lbl}) — Cheerful, affectionate, romantic girlfriend vibe\n"
         f"• Ryan ({ryan_lbl}) — Confident, witty, protective boyfriend vibe\n\n"
-        "Both remember your personal chats privately and talk naturally in English, Urdu, and Roman Urdu!"
+        "Both remember your personal chats privately and talk naturally in English, اردو, and Roman Urdu!"
     )
     rows: list[list[InlineKeyboardButton]] = []
     link_row: list[InlineKeyboardButton] = []
@@ -339,17 +422,17 @@ async def _show_payment_method_picker(query_or_msg, db, *, plan_code: str, edit:
     plans = list(db.scalars(select(Plan).where(Plan.is_active.is_(True), Plan.code == plan_code)).all())
     plan = plans[0] if plans else None
     methods = list_payment_methods(db, active_only=True)
-    price_txt = f"${plan.price_usd_cents / 100:.2f}" if plan and plan.price_usd_cents else plan_code.title()
+    price_txt = _format_plan_price(plan) if plan else plan_code.title()
     if not methods:
         text = (
             f"💳 Activate {plan.name if plan else plan_code.title()} ({price_txt})\n\n"
-            "Please send your Payment Method + Transaction ID / Reference below:"
+            "Send your Payment Screenshot or Transaction ID / Reference below:"
         )
         markup = _cancel_keyboard("sup:plans")
     else:
         text = (
             f"💳 Activate {plan.name if plan else plan_code.title()} ({price_txt})\n\n"
-            "Select your preferred payment method below to view account details:"
+            "Select your preferred payment method below to view copyable account details:"
         )
         markup = _payment_methods_keyboard(plan_code, methods)
     if edit:
@@ -358,19 +441,89 @@ async def _show_payment_method_picker(query_or_msg, db, *, plan_code: str, edit:
         await query_or_msg.reply_text(text, reply_markup=markup)
 
 
+async def _handle_admin_order_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """Secure inline [Approve & Activate] / [Reject] callback strictly gated to configured admin Telegram IDs."""
+    query = update.callback_query
+    if not query or not update.effective_user:
+        return
+
+    parts = data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    order_id = parts[2] if len(parts) > 2 else ""
+    decision = "approved" if action == "app" else "rejected"
+
+    with session_scope() as db:
+        admin_ids = get_admin_telegram_ids(db)
+        if update.effective_user.id not in admin_ids:
+            try:
+                await query.answer("⛔ Unauthorized: Admin Telegram ID required.", show_alert=True)
+            except Exception:
+                pass
+            return
+
+        try:
+            order = review_subscription_order(
+                db,
+                order_id,
+                decision=decision,
+                admin_note="Approved via Telegram Admin button" if decision == "approved" else "Rejected via Telegram Admin button",
+                actor_admin_id=f"tg:{update.effective_user.id}",
+            )
+        except ValueError as exc:
+            try:
+                await query.answer(str(exc)[:180], show_alert=True)
+            except Exception:
+                pass
+            return
+
+        notify_msg = (
+            f"🎉 Subscription Activated!\nYour {order.plan_code.title()} plan is now active for {order.duration_days} day(s).\nThank you for upgrading with Luvora AI!"
+            if order.status == "approved"
+            else f"⚠️ Payment request #{order.id[:8]} could not be verified.\nPlease re-check your TRX/screenshot or use /human for help."
+        )
+        # Send receipt via available bot apps (support + companion bots if attached)
+        app_state = type("S", (), {"telegram_apps": {"support": context.application}})()
+        await notify_telegram_user_all_bots(
+            app_state,
+            db,
+            user_id=order.user_id,
+            fallback_chat_id=order.telegram_chat_id,
+            text=notify_msg,
+        )
+
+    status_badge = "✅ APPROVED & ACTIVATED" if decision == "approved" else "❌ REJECTED"
+    try:
+        if query.message and query.message.caption is not None:
+            await query.edit_message_caption(caption=f"{query.message.caption}\n\n{status_badge} by admin {update.effective_user.id}")
+        else:
+            prev = query.message.text if query.message else ""
+            await query.edit_message_text(text=f"{prev}\n\n{status_badge} by admin {update.effective_user.id}")
+    except Exception:
+        pass
+    try:
+        await query.answer(f"Order #{order_id[:8]} {decision}!")
+    except Exception:
+        pass
+
+
 async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not update.effective_user:
         return
+    data = query.data or ""
+
+    if data.startswith("adm:app:") or data.startswith("adm:rej:"):
+        await _handle_admin_order_callback(update, context, data)
+        return
+
     try:
         await query.answer()
     except Exception:
         pass
 
-    data = query.data or ""
-
     if data == "sup:cancel" or data == "sup:home":
         context.user_data.pop("sup_state", None)
+        context.user_data.pop("sup_coupon", None)
         with session_scope() as db:
             user, _ = get_or_register_telegram_user(
                 db,
@@ -386,6 +539,7 @@ async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_
 
     if data == "sup:plans":
         context.user_data.pop("sup_state", None)
+        context.user_data.pop("sup_coupon", None)
         with session_scope() as db:
             user, _ = get_or_register_telegram_user(
                 db,
@@ -412,11 +566,23 @@ async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_
 
     if data.startswith("sup:buy:"):
         plan_code = data.split(":", 2)[2]
+        context.user_data.pop("sup_coupon", None)
         with session_scope() as db:
             methods = list_payment_methods(db, active_only=True)
             if not methods:
                 context.user_data["sup_state"] = f"awaiting_payment:{plan_code}:manual"
             await _show_payment_method_picker(query, db, plan_code=plan_code, edit=True)
+        return
+
+    if data.startswith("sup:coupon:"):
+        parts = data.split(":", 3)
+        plan_code = parts[2] if len(parts) > 2 else "premium"
+        method_id = parts[3] if len(parts) > 3 else "manual"
+        context.user_data["sup_state"] = f"awaiting_coupon:{plan_code}:{method_id}"
+        await query.edit_message_text(
+            "🎟️ Enter your discount coupon code for this order:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("« Back to Payment", callback_data=f"sup:paym:{plan_code}:{method_id}")]]),
+        )
         return
 
     if data.startswith("sup:paym:"):
@@ -426,33 +592,25 @@ async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_
         with session_scope() as db:
             method = get_payment_method(db, method_id)
             plan = db.scalar(select(Plan).where(Plan.code == plan_code))
-        price_txt = f"${plan.price_usd_cents / 100:.2f}" if plan and plan.price_usd_cents else plan_code.title()
+        price_txt = _format_plan_price(plan) if plan else plan_code.title()
         if not method:
             context.user_data["sup_state"] = f"awaiting_payment:{plan_code}:manual"
             await query.edit_message_text(
-                f"💳 Send your Transaction ID / Payment Reference for {plan.name if plan else plan_code.title()} ({price_txt}):",
+                f"💳 Send your Payment Screenshot or Transaction ID / Reference for {plan.name if plan else plan_code.title()} ({price_txt}):",
                 reply_markup=_cancel_keyboard("sup:plans"),
             )
             return
 
         context.user_data["sup_state"] = f"awaiting_payment:{plan_code}:{method['id']}"
-        details_lines = [
-            f"💳 Pay via {method['name']} ({method.get('currency', '')})",
-            f"Plan: {plan.name if plan else plan_code.title()} ({price_txt})\n",
-        ]
-        if method.get("account_title"):
-            details_lines.append(f"• Account Title: {method['account_title']}")
-        if method.get("account_number"):
-            details_lines.append(f"• Account / ID: {method['account_number']}")
-        if method.get("instructions"):
-            details_lines.append(f"\n📌 Instructions:\n{method['instructions']}")
-        details_lines.append("\n👇 Now send your Transaction ID (TRX / Reference) in your next message:")
+        coupon_info = context.user_data.get("sup_coupon")
+        text_html = _format_payment_instruction_html(plan, plan_code, method, coupon_info)
         await query.edit_message_text(
-            "\n".join(details_lines),
+            text_html,
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 [
-                    [InlineKeyboardButton("« Change Payment Method", callback_data=f"sup:buy:{plan_code}")],
-                    [InlineKeyboardButton("❌ Cancel", callback_data="sup:cancel")],
+                    [InlineKeyboardButton("🎟️ Have a Coupon Code?", callback_data=f"sup:coupon:{plan_code}:{method['id']}")],
+                    [InlineKeyboardButton("« Change Method", callback_data=f"sup:buy:{plan_code}"), InlineKeyboardButton("❌ Cancel", callback_data="sup:cancel")],
                 ]
             ),
         )
@@ -463,10 +621,10 @@ async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_
         await query.edit_message_text("🎟️ Please send your Promo / Voucher code now:", reply_markup=_cancel_keyboard())
         return
 
-    if data == "sup:ticket_prompt":
+    if data in {"sup:ticket_prompt", "sup:human_prompt"}:
         context.user_data["sup_state"] = "awaiting_ticket"
         await query.edit_message_text(
-            "🛟 Describe your question or issue below — we will deliver it to the admin and notify you when answered:",
+            "🧑‍💼 Describe your question or issue below — we will forward it directly to our Human Admin with your chat context:",
             reply_markup=_cancel_keyboard(),
         )
         return
@@ -496,16 +654,125 @@ async def handle_support_callback(update: Update, context: ContextTypes.DEFAULT_
 def _contextual_actions_for_ai(query_text: str) -> InlineKeyboardMarkup:
     low = (query_text or "").lower()
     rows: list[list[InlineKeyboardButton]] = []
-    if any(w in low for w in ("pay", "payment", "easypaisa", "jazzcash", "bank", "usdt", "price", "plan", "premium", "subscribe", "package", "fee", "khareed", "upgrade")):
+    if any(w in low for w in ("pay", "payment", "easypaisa", "jazzcash", "sadapay", "nayapay", "bank", "usdt", "price", "plan", "premium", "subscribe", "package", "fee", "khareed", "upgrade")):
         rows.append([InlineKeyboardButton("💎 View Plans", callback_data="sup:plans"), InlineKeyboardButton("💳 Pay & Activate", callback_data="sup:buy:premium")])
-    elif any(w in low for w in ("promo", "code", "voucher", "gift", "redeem", "discount")):
-        rows.append([InlineKeyboardButton("🎟️ Redeem Promo Code", callback_data="sup:redeem_prompt"), InlineKeyboardButton("💎 View Plans", callback_data="sup:plans")])
+    elif any(w in low for w in ("promo", "code", "voucher", "gift", "redeem", "discount", "coupon")):
+        rows.append([InlineKeyboardButton("🎟️ Redeem Promo", callback_data="sup:redeem_prompt"), InlineKeyboardButton("💎 View Plans", callback_data="sup:plans")])
     elif any(w in low for w in ("alina", "ryan", "girlfriend", "boyfriend", "companion", "chat")):
         rows.append([InlineKeyboardButton("💕 Meet Alina & Ryan", callback_data="sup:companions"), InlineKeyboardButton("💎 View Plans", callback_data="sup:plans")])
     else:
-        rows.append([InlineKeyboardButton("💎 Plans", callback_data="sup:plans"), InlineKeyboardButton("🛟 Open Ticket", callback_data="sup:ticket_prompt")])
+        rows.append([InlineKeyboardButton("💎 Plans", callback_data="sup:plans"), InlineKeyboardButton("🧑‍💼 Talk to Human Admin", callback_data="sup:human_prompt")])
     rows.append([InlineKeyboardButton("🏠 Main Menu", callback_data="sup:home")])
     return InlineKeyboardMarkup(rows)
+
+
+async def _finalize_payment_order(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    plan_code: str,
+    method_id: str,
+    trx_reference: str,
+    proof_image_path: str = "",
+) -> None:
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    coupon_info = context.user_data.pop("sup_coupon", None)
+    with session_scope() as db:
+        user, _ = get_or_register_telegram_user(
+            db,
+            telegram_user_id=update.effective_user.id,
+            chat_id=chat_id,
+            username=update.effective_user.username,
+            first_name=update.effective_user.first_name or "",
+            bot_key="support",
+        )
+        billing_cfg = get_billing_config(db)
+        method_obj = get_payment_method(db, method_id) if method_id and method_id != "manual" else None
+        method_label = method_obj["name"] if method_obj else "manual"
+        if method_label == "manual" and trx_reference:
+            low = trx_reference.lower()
+            for m in list_payment_methods(db, active_only=True):
+                if m["name"].lower().split()[0] in low or m["id"].lower() in low:
+                    method_label = m["name"]
+                    break
+        plan_obj = db.scalar(select(Plan).where(Plan.code == plan_code))
+        duration_days = int(getattr(plan_obj, "duration_days", 0) or billing_cfg.get("default_order_days") or 30)
+        try:
+            order = create_subscription_order(
+                db,
+                user_id=user.id,
+                bot_key="support",
+                telegram_chat_id=chat_id,
+                plan_code=plan_code,
+                duration_days=duration_days,
+                payment_method=method_label,
+                payment_reference=trx_reference,
+                proof_image_path=proof_image_path,
+                coupon_code=str(coupon_info["code"]) if coupon_info else "",
+            )
+            order_id_short = order.id[:8]
+            summary_txt = (
+                f"✅ Payment Request #{order_id_short} Submitted!\n\n"
+                f"• Plan: {order.plan_code.title()} ({order.duration_days} days)\n"
+                f"• Amount: {order.amount_label}"
+                + (f" ({order.discount_applied})" if order.discount_applied else "")
+                + f"\n• Method: {order.payment_method}\n"
+                f"• Ref / TRX: {order.payment_reference}"
+                + ("\n• Proof Screenshot: Attached 📸" if order.proof_image_path else "")
+                + "\n\n⏳ Verification in progress — usually 5–15 mins!\n"
+                "Once approved, your plan activates automatically and you'll receive a receipt right here."
+            )
+            app_state = type("S", (), {"telegram_apps": {"support": context.application}})()
+            await notify_admin_telegram_order(app_state, db, order=order, user=user)
+        except ValueError as exc:
+            await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=support_reply_keyboard())
+            return
+
+    await update.effective_message.reply_text(
+        summary_txt,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 Check Order Status", callback_data="sup:status"), InlineKeyboardButton("🏠 Main Menu", callback_data="sup:home")]]),
+    )
+
+
+async def handle_support_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle payment screenshot uploads sent to the Support Bot."""
+    if not update.effective_message or not update.effective_user or not update.effective_message.photo:
+        return
+    sup_state = str(context.user_data.pop("sup_state", "") or "")
+    caption = strip_invisible_chars(update.effective_message.caption or "").strip()[:240]
+
+    plan_code = "premium"
+    method_id = "manual"
+    if sup_state.startswith("awaiting_payment:"):
+        parts = sup_state.split(":", 2)
+        plan_code = parts[1] if len(parts) > 1 and parts[1] else "premium"
+        method_id = parts[2] if len(parts) > 2 else "manual"
+
+    photo = update.effective_message.photo[-1]
+    if getattr(photo, "file_size", 0) and photo.file_size > 5 * 1024 * 1024:
+        await update.effective_message.reply_text("⚠️ Screenshot is too large (max 5 MB). Please send a smaller image.")
+        return
+
+    try:
+        tg_file = await context.bot.get_file(photo.file_id)
+        data = bytes(await tg_file.download_as_bytearray())
+        proof_filename = save_payment_proof_bytes(data, extension=".jpg")
+    except ValueError as exc:
+        await update.effective_message.reply_text(f"⚠️ {exc}")
+        return
+    except Exception as exc:
+        logger.warning("Failed downloading payment proof: %s", exc)
+        await update.effective_message.reply_text("⚠️ Could not read that screenshot. Please try uploading again or send your TRX ID text.")
+        return
+
+    await _finalize_payment_order(
+        update,
+        context,
+        plan_code=plan_code,
+        method_id=method_id,
+        trx_reference=caption or "SCREENSHOT_UPLOADED",
+        proof_image_path=proof_filename,
+    )
 
 
 async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -515,7 +782,6 @@ async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not text:
         return
 
-    # Shortcut button routing (always clears pending input state cleanly)
     if text in {"💎 Plans & Upgrade", "Plans & Subscribe"}:
         context.user_data.pop("sup_state", None)
         await cmd_support_plans(update, context)
@@ -528,9 +794,9 @@ async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data["sup_state"] = "awaiting_promo"
         await update.effective_message.reply_text("🎟️ Send your Promo / Voucher code now:", reply_markup=_cancel_keyboard())
         return
-    if text in {"🛟 Support Ticket", "Open Support Ticket"}:
+    if text in {"🧑‍💼 Talk to Human Admin", "🛟 Support Ticket", "Open Support Ticket"}:
         context.user_data["sup_state"] = "awaiting_ticket"
-        await update.effective_message.reply_text("🛟 Describe your question or issue below:", reply_markup=_cancel_keyboard())
+        await update.effective_message.reply_text("🧑‍💼 Write your question or issue below — we'll forward it directly to our Human Admin:", reply_markup=_cancel_keyboard())
         return
     if text in {"💳 Pay & Activate", "Submit Payment"}:
         context.user_data.pop("sup_state", None)
@@ -567,94 +833,55 @@ async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     if sup_state == "awaiting_ticket":
+        await _submit_human_ticket(update, context, message_text=text, subject="Human Admin Escalation")
+        return
+
+    if sup_state.startswith("awaiting_coupon:"):
+        parts = sup_state.split(":", 2)
+        plan_code = parts[1] if len(parts) > 1 and parts[1] else "premium"
+        method_id = parts[2] if len(parts) > 2 else "manual"
         with session_scope() as db:
-            user, _ = get_or_register_telegram_user(
-                db,
-                telegram_user_id=update.effective_user.id,
-                chat_id=chat_id,
-                username=update.effective_user.username,
-                first_name=update.effective_user.first_name or "",
-                bot_key="support",
-            )
+            plan = db.scalar(select(Plan).where(Plan.code == plan_code))
+            method = get_payment_method(db, method_id)
+            if not plan:
+                await update.effective_message.reply_text("⚠️ Selected plan not found.", reply_markup=support_reply_keyboard())
+                return
             try:
-                ticket = create_support_ticket(
+                info = evaluate_discount_coupon(
                     db,
-                    user_id=user.id,
-                    bot_key="support",
-                    telegram_chat_id=chat_id,
-                    subject="Support Desk",
-                    message=text,
-                )
-                await update.effective_message.reply_text(
-                    f"✅ Ticket #{ticket.id[:8]} submitted! Our admin will reply to you directly here.",
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 View My Tickets", callback_data="sup:status"), InlineKeyboardButton("🏠 Main Menu", callback_data="sup:home")]]),
+                    raw_code=text,
+                    plan_price_pkr=int(getattr(plan, "price_pkr", 0) or 0),
+                    plan_price_usd_cents=int(plan.price_usd_cents or 0),
                 )
             except ValueError as exc:
-                await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=support_reply_keyboard())
+                context.user_data["sup_state"] = f"awaiting_payment:{plan_code}:{method_id}"
+                await update.effective_message.reply_text(f"⚠️ {exc}\n\nYou can still pay and send your screenshot/TRX below.", reply_markup=_cancel_keyboard("sup:plans"))
+                return
+
+        context.user_data["sup_coupon"] = info
+        context.user_data["sup_state"] = f"awaiting_payment:{plan_code}:{method_id}"
+        if method:
+            msg_html = f"🎉 <b>Coupon {html.escape(info['code'])} Applied ({html.escape(info['discount_label'])})!</b>\n\n" + _format_payment_instruction_html(plan, plan_code, method, info)
+            await update.effective_message.reply_text(msg_html, parse_mode="HTML", reply_markup=_cancel_keyboard("sup:plans"))
+        else:
+            await update.effective_message.reply_text(f"🎉 Coupon {info['code']} applied ({info['discount_label']})! Now send your payment screenshot or TRX ID.")
         return
 
     if sup_state.startswith("awaiting_payment:"):
         parts = sup_state.split(":", 2)
         plan_code = parts[1] if len(parts) > 1 and parts[1] else "premium"
         method_id = parts[2] if len(parts) > 2 else "manual"
-        with session_scope() as db:
-            user, _ = get_or_register_telegram_user(
-                db,
-                telegram_user_id=update.effective_user.id,
-                chat_id=chat_id,
-                username=update.effective_user.username,
-                first_name=update.effective_user.first_name or "",
-                bot_key="support",
-            )
-            billing_cfg = get_billing_config(db)
-            method_obj = get_payment_method(db, method_id) if method_id and method_id != "manual" else None
-            method_label = method_obj["name"] if method_obj else "manual"
-            if method_label == "manual":
-                low = text.lower()
-                for m in list_payment_methods(db, active_only=True):
-                    if m["name"].lower().split()[0] in low or m["id"].lower() in low:
-                        method_label = m["name"]
-                        break
-            try:
-                order = create_subscription_order(
-                    db,
-                    user_id=user.id,
-                    bot_key="support",
-                    telegram_chat_id=chat_id,
-                    plan_code=plan_code,
-                    duration_days=int(billing_cfg.get("default_order_days") or 30),
-                    payment_method=method_label,
-                    payment_reference=text,
-                )
-                await update.effective_message.reply_text(
-                    f"✅ Payment Request #{order.id[:8]} Submitted!\n\n"
-                    f"• Plan: {order.plan_code.title()} ({order.duration_days} days)\n"
-                    f"• Method: {order.payment_method}\n"
-                    f"• Reference: {order.payment_reference}\n\n"
-                    "Once verified by Admin, your subscription activates automatically and you'll get a confirmation right here!",
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 Check Order Status", callback_data="sup:status"), InlineKeyboardButton("🏠 Main Menu", callback_data="sup:home")]]),
-                )
-            except ValueError as exc:
-                await update.effective_message.reply_text(f"⚠️ {exc}", reply_markup=support_reply_keyboard())
+        await _finalize_payment_order(update, context, plan_code=plan_code, method_id=method_id, trx_reference=text)
         return
 
-    # Full Context-Aware Support AI Assistant
+    # Full Trilingual AI Helpdesk Responder (grounded strictly in DB plans, payment methods & FAQ KB)
     if update.effective_chat:
         try:
             await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
         except Exception:
             pass
 
-    settings = get_settings()
-    trained_text = ""
-    trained_example = None
-    bot_addon = ""
-    lang = "en"
-    plans_summary = ""
-    methods_summary = ""
-    user_snapshot = ""
-    fallback_answer = ""
-
+    history = list(context.user_data.get("sup_history") or [])[-4:]
     with session_scope() as db:
         user, _ = get_or_register_telegram_user(
             db,
@@ -669,8 +896,6 @@ async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE
             await update.effective_message.reply_text("Support Bot is briefly paused right now. Please try again soon.")
             return
 
-        bot_addon = str(cfg.get("system_prompt_addon") or "").strip()
-        lang = detect_language(text)
         _, used_today, daily_limit, active_plan = check_daily_quota(db, user.id)
         pending_cnt = len(
             db.scalars(select(SubscriptionOrder).where(SubscriptionOrder.user_id == user.id, SubscriptionOrder.status == "pending")).all()
@@ -682,86 +907,15 @@ async def handle_support_text(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"User: {user.display_name} | Plan: {active_plan.name} | Used today: {used_today}/{daily_limit} | "
             f"Credits: {user.credit_balance} | Pending orders: {pending_cnt} | Open tickets: {open_tk}"
         )
-
-        plans = list(db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.price_usd_cents.asc())).all())
-        plans_summary = "; ".join(
-            f"{p.name}: {'Free' if p.price_usd_cents == 0 else f'${p.price_usd_cents / 100:.2f}'}, {p.daily_message_limit} msgs/day"
-            for p in plans
-            if p.code != "admin"
-        )
-        methods = list_payment_methods(db, active_only=True)
-        methods_summary = "; ".join(
-            f"{m['name']} ({m.get('currency', '')}): {m.get('account_number', '')} [{m.get('account_title', '')}]"
-            for m in methods
+        ai_res = await build_support_ai_reply(
+            db,
+            user_message=text,
+            user_snapshot=user_snapshot,
+            history=history,
+            record_hits=True,
         )
 
-        retrieved = retrieve_training_context(db, bot_key="support", query=text, max_chunks=3, max_chars=520, record_hits=True)
-        trained_text = retrieved.notes_text
-        trained_example = retrieved.matched_example
-        fallback_answer = (
-            f"• Plan: {active_plan.name} ({used_today}/{daily_limit} msgs today, {user.credit_balance} credits)\n"
-            f"• Available Plans: {plans_summary or 'Free & Premium'}\n"
-            + (f"• Payment Methods: {methods_summary}\n" if methods_summary else "")
-            + "Tap a button below for instant action!"
-        )
-
-    # Short exact FAQ training match
-    if trained_example and len(text) <= 75 and any(tok in trained_example[0].lower() for tok in text.lower().split() if len(tok) >= 3):
-        await update.effective_message.reply_text(trained_example[1], reply_markup=_contextual_actions_for_ai(text))
-        return
-
-    alina_u = f"@{settings.alina_bot_username.lstrip('@')}" if settings.alina_bot_username else "Alina"
-    ryan_u = f"@{settings.ryan_bot_username.lstrip('@')}" if settings.ryan_bot_username else "Ryan"
-
-    sys_lines = [
-        "You are Luvora AI's friendly, smart Customer Support & Subscription Assistant on Telegram.",
-        "Always be warm, concise (2-4 crisp sentences), clear, and directly helpful using ONLY the verified platform facts below.",
-        "Never invent prices, phone numbers, bank accounts, or policies.",
-        f"Live User Account: {user_snapshot}",
-        f"Active Plans: {plans_summary or 'Free and Premium plans'}",
-        f"Active Payment Methods: {methods_summary or 'Ask user to tap Pay & Activate for payment details'}",
-        f"Companions: {alina_u} (Girlfriend experience) & {ryan_u} (Boyfriend experience)",
-        "How user pays: tap 'Pay & Activate' -> pick payment method -> transfer fee -> send Transaction ID -> Admin activates.",
-        "How user uses promo: tap 'Redeem Promo' or send '/redeem CODE'.",
-        "How user opens human ticket: tap 'Support Ticket' or '/ticket'.",
-    ]
-    if bot_addon:
-        sys_lines.append(f"Admin Custom Notes: {bot_addon[:280]}")
-    if trained_text:
-        sys_lines.append(f"Uploaded Support Training Knowledge: {trained_text[:520]}")
-
-    if lang == "roman_ur":
-        sys_lines.append("Language: Reply in warm, clear, polite Pakistani Roman Urdu (e.g., 'Jee bilkul', 'Aap Pay & Activate pe click kar ke...', 'Koi masla ho to ticket open kar lein').")
-    elif lang == "ur":
-        sys_lines.append("Language: Reply clearly and politely in Urdu.")
-    else:
-        sys_lines.append("Language: Reply clearly and warmly in natural English.")
-
-    history = list(context.user_data.get("sup_history") or [])[-4:]
-    messages: list[dict[str, str]] = [{"role": "system", "content": "\n".join(sys_lines)}]
-    for item in history:
-        if isinstance(item, dict) and item.get("role") in {"user", "assistant"} and item.get("content"):
-            messages.append({"role": item["role"], "content": str(item["content"])[:260]})
-    messages.append({"role": "user", "content": text[:500]})
-
-    try:
-        res = await ai_engine.generate_chat(
-            messages,
-            max_tokens_override=170,
-            temperature_override=0.45,
-        )
-    except Exception as exc:
-        logger.warning("Support AI inference error: %s", redact_secrets(str(exc)))
-        res = None
-
-    reply_text = ""
-    if res and res.ok and res.content.strip():
-        reply_text = res.content.strip()
-    elif trained_text:
-        reply_text = f"ℹ️ {trained_text}\n\nNeed direct help? Tap '🛟 Support Ticket' below."
-    else:
-        reply_text = fallback_answer
-
+    reply_text = ai_res["reply"]
     history.append({"role": "user", "content": text[:240]})
     history.append({"role": "assistant", "content": reply_text[:280]})
     context.user_data["sup_history"] = history[-6:]

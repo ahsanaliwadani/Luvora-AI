@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Luvora AI — Complete 1-OCPU / 6GB RAM Ollama Optimization & Anti-Gibberish Setup Script
+# Luvora AI — Complete 1-OCPU / 6GB RAM Ollama Optimization, Cleanup & 2GB Swap Script
 # Safe to re-run (idempotent). Run on your VPS: sudo bash scripts/optimize_ollama.sh
 set -euo pipefail
 
@@ -12,14 +12,43 @@ OVERRIDE_FILE="${OVERRIDE_DIR}/override.conf"
 
 PRIMARY_MODEL="qwen2.5:3b-instruct-q4_K_M"
 BACKUP_MODEL="qwen2.5:1.5b-instruct-q4_K_M"
-REMOVE_MODEL="qwen2.5:0.5b-instruct-q4_K_M"
+UNUSED_MODELS=(
+  "qwen2.5:0.5b-instruct-q4_K_M"
+  "gemma2:2b-instruct-q4_K_M"
+  "llama3.2:1b-instruct-q4_K_M"
+  "smollm2:1.7b"
+  "llama3.2:3b-instruct-q4_K_M"
+)
 
 SUDO=""
 if [[ "${EUID}" -ne 0 ]]; then
   SUDO="sudo"
 fi
 
-echo "=== [1/7] Configuring Ollama systemd optimization for 1 OCPU + 6GB RAM ==="
+echo "=== [1/8] Ensuring 2GB swap safety net (vm.swappiness=10) ==="
+CURRENT_SWAP_MB="$(free -m | awk '/^Swap:/{print $2}')"
+if [[ "${CURRENT_SWAP_MB:-0}" -eq 0 ]]; then
+  if [[ ! -f /swapfile ]]; then
+    if command -v fallocate >/dev/null 2>&1; then
+      ${SUDO} fallocate -l 2G /swapfile
+    else
+      ${SUDO} dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+    fi
+    ${SUDO} chmod 600 /swapfile
+    ${SUDO} mkswap /swapfile >/dev/null
+  fi
+  ${SUDO} swapon /swapfile || true
+  if ! grep -q '^/swapfile ' /etc/fstab 2>/dev/null; then
+    echo '/swapfile none swap sw 0 0' | ${SUDO} tee -a /etc/fstab >/dev/null
+  fi
+  echo "Created and enabled 2GB /swapfile."
+else
+  echo "Swap already active (${CURRENT_SWAP_MB} MB)."
+fi
+echo "vm.swappiness=10" | ${SUDO} tee /etc/sysctl.d/99-luvora-swap.conf >/dev/null
+${SUDO} sysctl -q -w vm.swappiness=10 || true
+
+echo "=== [2/8] Configuring Ollama systemd optimization for 1 OCPU + 6GB RAM ==="
 ${SUDO} mkdir -p "${OVERRIDE_DIR}"
 ${SUDO} tee "${OVERRIDE_FILE}" > /dev/null <<'EOF'
 [Service]
@@ -41,16 +70,18 @@ for _ in $(seq 1 20); do
   sleep 1
 done
 
-echo "=== [2/7] Removing broken 0.5B model & pulling Qwen 2.5 3B + 1.5B ==="
-ollama rm "${REMOVE_MODEL}" >/dev/null 2>&1 || true
+echo "=== [3/8] Removing broken/unused models & pulling Qwen 2.5 3B + 1.5B ==="
+for m in "${UNUSED_MODELS[@]}"; do
+  ollama rm "${m}" >/dev/null 2>&1 || true
+done
 ollama pull "${PRIMARY_MODEL}"
 ollama pull "${BACKUP_MODEL}"
 
-echo "=== [3/7] Building custom anti-gibberish Modelfiles (alina-model & ryan-model) ==="
+echo "=== [4/8] Rebuilding clean anti-gibberish Modelfiles (alina-model & ryan-model) ==="
 ollama create alina-model -f "${APP_DIR}/ollama/Modelfile.alina"
 ollama create ryan-model -f "${APP_DIR}/ollama/Modelfile.ryan"
 
-echo "=== [4/7] Locking .env settings (60s timeout, keep_alive=-1, 3B/1.5B, temp=0.45) ==="
+echo "=== [5/8] Locking .env settings (60s timeout, keep_alive=-1, num_ctx=1024, temp=0.35) ==="
 if [[ -f "${ENV_FILE}" ]]; then
   cp "${ENV_FILE}" "${ENV_FILE}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
 fi
@@ -66,11 +97,11 @@ updates = {
     "OLLAMA_TIMEOUT_SECONDS": '"60"',
     "OLLAMA_KEEP_ALIVE": '"-1"',
     "OLLAMA_CONCURRENCY_LIMIT": '"1"',
-    "OLLAMA_NUM_CTX": '"2048"',
+    "OLLAMA_NUM_CTX": '"1024"',
     "OLLAMA_NUM_THREADS": '"1"',
-    "OLLAMA_MAX_TOKENS": '"90"',
-    "OLLAMA_TEMPERATURE": '"0.45"',
-    "OLLAMA_TOP_P": '"0.85"',
+    "OLLAMA_MAX_TOKENS": '"75"',
+    "OLLAMA_TEMPERATURE": '"0.35"',
+    "OLLAMA_TOP_P": '"0.8"',
     "OLLAMA_RAM_WARN_PERCENT": '"90"',
 }
 
@@ -95,7 +126,7 @@ env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 print("Updated .env keys:", ", ".join(sorted(updates.keys())))
 PY
 
-echo "=== [5/7] Locking SQLite system_settings('ai_runtime') to 3B/1.5B ==="
+echo "=== [6/8] Locking SQLite system_settings('ai_runtime') to 3B/1.5B ==="
 if [[ -f "${DB_FILE}" ]]; then
   python3 - "${DB_FILE}" <<'PY'
 import json, sqlite3, sys
@@ -113,10 +144,10 @@ if not cur.fetchone():
 payload = json.dumps({
     "primary_model": "qwen2.5:3b-instruct-q4_K_M",
     "fallback_model": "qwen2.5:1.5b-instruct-q4_K_M",
-    "temperature": 0.45,
-    "top_p": 0.85,
-    "max_tokens": 90,
-    "num_ctx": 2048,
+    "temperature": 0.35,
+    "top_p": 0.8,
+    "max_tokens": 75,
+    "num_ctx": 1024,
     "concurrency_limit": 1,
 })
 now = datetime.now(timezone.utc).isoformat()
@@ -132,13 +163,13 @@ cur.execute(
 )
 conn.commit()
 conn.close()
-print("Locked ai_runtime in SQLite -> qwen2.5:3b-instruct-q4_K_M (fallback 1.5B)")
+print("Locked ai_runtime in SQLite -> qwen2.5:3b-instruct-q4_K_M (fallback 1.5B, temp=0.35, ctx=1024)")
 PY
 else
   echo "SQLite DB not found at ${DB_FILE} yet — .env defaults will apply automatically on first boot."
 fi
 
-echo "=== [6/7] Restarting Luvora AI services ==="
+echo "=== [7/8] Restarting Luvora AI services ==="
 if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-ai 2>/dev/null; then
   ${SUDO} systemctl restart luvora-ai
   if systemctl is-enabled --quiet luvora-bot-polling 2>/dev/null; then
@@ -146,12 +177,12 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet luvora-a
   fi
 fi
 
-echo "=== [7/7] Pre-warming ${PRIMARY_MODEL} & verifying 3 languages ==="
+echo "=== [8/8] Pre-warming ${PRIMARY_MODEL} & verifying all 3 languages ==="
 curl -sS --max-time 120 http://127.0.0.1:11434/api/chat -d '{
   "model": "qwen2.5:3b-instruct-q4_K_M",
   "stream": false,
   "keep_alive": -1,
-  "options": {"num_predict": 1, "num_ctx": 2048},
+  "options": {"num_predict": 1, "num_ctx": 1024},
   "messages": [{"role": "user", "content": "hi"}]
 }' >/dev/null
 
@@ -159,24 +190,33 @@ echo "--- Test 1: Roman Urdu SMS Slang (Alina) ---"
 curl -sS --max-time 60 http://127.0.0.1:11434/api/chat -d '{
   "model": "alina-model:latest",
   "stream": false,
-  "messages": [{"role": "user", "content": "hru kasi ho jan, kkrh? thk hun bas bt kro"}]
+  "messages": [
+    {"role": "system", "content": "Reply 100% in simple everyday Pakistani Roman Urdu (female grammar: kar rahi hoon, theek hoon). No poetry or metaphors. 1-2 short sentences."},
+    {"role": "user", "content": "hru kasi ho jan, kkrh? thk hun bas bt kro"}
+  ]
 }' | python3 -c "import sys,json; r=json.load(sys.stdin); print('Alina (RU):', r.get('message',{}).get('content',''), '| eval_sec:', round(r.get('eval_duration',0)/1e9, 2))"
 
 echo "--- Test 2: English (Ryan) ---"
 curl -sS --max-time 60 http://127.0.0.1:11434/api/chat -d '{
   "model": "ryan-model:latest",
   "stream": false,
-  "messages": [{"role": "user", "content": "Long day at work honestly, super tired rn"}]
+  "messages": [
+    {"role": "system", "content": "Reply 100% in natural casual English. Do NOT use any Urdu or Roman Urdu words. 1-2 short sentences."},
+    {"role": "user", "content": "Long day at work honestly, super tired rn"}
+  ]
 }' | python3 -c "import sys,json; r=json.load(sys.stdin); print('Ryan (EN):', r.get('message',{}).get('content',''), '| eval_sec:', round(r.get('eval_duration',0)/1e9, 2))"
 
 echo "--- Test 3: Urdu Nastaliq (Alina) ---"
 curl -sS --max-time 60 http://127.0.0.1:11434/api/chat -d '{
   "model": "alina-model:latest",
   "stream": false,
-  "messages": [{"role": "user", "content": "السلام علیکم، آج طبیعت کیسی ہے؟ کیا کر رہی ہو؟"}]
+  "messages": [
+    {"role": "system", "content": "Reply 100% in simple everyday Pakistani Urdu script (feminine verbs: کر رہی ہوں). No Hindi words or poetry. 1-2 short sentences."},
+    {"role": "user", "content": "السلام علیکم، آج طبیعت کیسی ہے؟ کیا کر رہی ہو؟"}
+  ]
 }' | python3 -c "import sys,json; r=json.load(sys.stdin); print('Alina (UR):', r.get('message',{}).get('content',''), '| eval_sec:', round(r.get('eval_duration',0)/1e9, 2))"
 
-echo "--- Installed Models & Loaded RAM ---"
+echo "--- Installed Models, Loaded RAM & Swap ---"
 ollama list
 ollama ps
 free -m

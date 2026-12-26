@@ -452,7 +452,9 @@ async def handle_user_message(
     max_tok = int(bot_max_tok) if bot_max_tok else _mode_max_tokens(effective_mode, engine.max_tokens)
     bot_temp = bot_cfg.get("temperature")
     bot_model = str(bot_cfg.get("model_override") or "").strip()
-
+    # Route Alina/Ryan to their configured custom Modelfile when overridden, or
+    # keep using the active primary model (qwen2.5:3b-instruct-q4_K_M) with the
+    # full dynamic persona & language-locked system prompt above (zero swap thrash).
     gen_kwargs: dict = {"max_tokens_override": max_tok}
     if bot_temp is not None:
         gen_kwargs["temperature_override"] = float(bot_temp)

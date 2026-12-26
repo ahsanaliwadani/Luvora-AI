@@ -581,7 +581,7 @@ def test_payment_methods_crud_and_support_ux_helpers(client, db):
     assert "0300-1234567" in format_payment_methods_text(db)
 
     # Support Bot dynamic payment method picker picks up SadaPay
-    kb = _payment_methods_keyboard(db, "premium")
+    kb = _payment_methods_keyboard("premium", list_payment_methods(db))
     button_texts = [btn.text for row in kb.inline_keyboard for btn in row]
     assert any("SadaPay" in t for t in button_texts)
 

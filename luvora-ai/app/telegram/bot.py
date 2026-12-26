@@ -65,8 +65,9 @@ SUPPORT_COMMANDS = [
     BotCommand("start", "Open Subscription & Support Desk"),
     BotCommand("plans", "View Free & Premium plans"),
     BotCommand("subscribe", "Upgrade plan / submit payment"),
-    BotCommand("redeem", "Redeem promo or gift code"),
+    BotCommand("redeem", "Redeem promo or coupon code"),
     BotCommand("status", "Check active plan & credits"),
+    BotCommand("human", "Talk to Human Admin"),
     BotCommand("ticket", "Open a support ticket"),
     BotCommand("help", "Support & billing guide"),
 ]
@@ -75,12 +76,14 @@ SUPPORT_COMMANDS = [
 def _attach_handlers(app: Application, bot_key: str = "default") -> None:
     if bot_key == "support":
         from app.telegram.handlers.support_bot import (
+            cmd_support_human,
             cmd_support_plans,
             cmd_support_redeem,
             cmd_support_start,
             cmd_support_status,
             cmd_support_ticket,
             handle_support_callback,
+            handle_support_photo,
             handle_support_text,
         )
 
@@ -94,10 +97,12 @@ def _attach_handlers(app: Application, bot_key: str = "default") -> None:
             "credits": cmd_support_status,
             "ticket": cmd_support_ticket,
             "support": cmd_support_ticket,
+            "human": cmd_support_human,
         }
         for name, handler in support_map.items():
             app.add_handler(CommandHandler(name, handler))
         app.add_handler(CallbackQueryHandler(handle_support_callback))
+        app.add_handler(MessageHandler(filters.PHOTO, handle_support_photo))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_support_text))
         app.add_error_handler(error_handler)
         return

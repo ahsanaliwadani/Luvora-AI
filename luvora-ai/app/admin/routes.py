@@ -216,6 +216,39 @@ async def get_overview(
     training_chunks = db.scalar(select(func.count(TrainingChunk.id)).where(TrainingChunk.is_enabled.is_(True))) or 0
     training_hits = db.scalar(select(func.coalesce(func.sum(TrainingChunk.hit_count), 0))) or 0
 
+    now_utc = datetime.now(timezone.utc)
+    active_vip_rows = db.scalars(
+        select(Subscription)
+        .join(Plan, Plan.id == Subscription.plan_id)
+        .where(
+            Subscription.status == "active",
+            Plan.code.not_in(["free", "admin"]),
+        )
+    ).all()
+    active_vip_count = 0
+    for s in active_vip_rows:
+        exp = s.expires_at
+        if exp is None or (exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)) > now_utc:
+            active_vip_count += 1
+
+    today_approved_orders = list(
+        db.scalars(
+            select(SubscriptionOrder).where(
+                SubscriptionOrder.status == "approved",
+                SubscriptionOrder.reviewed_at >= today_start,
+            )
+        ).all()
+    )
+    today_revenue_pkr = sum(int(getattr(o, "amount_pkr", 0) or 0) for o in today_approved_orders)
+    today_revenue_usd_cents = sum(int(getattr(o, "amount_usd_cents", 0) or 0) for o in today_approved_orders)
+    avg_latency = db.scalar(
+        select(func.avg(Message.latency_ms)).where(
+            Message.role == "assistant",
+            Message.latency_ms.is_not(None),
+            Message.inference_failed.is_(False),
+        )
+    )
+
     sup_spec = BOT_SPECS["support"]
     sup_cfg = get_bot_runtime_config(db, "support")
     sup_stats = get_bot_stats(db, "support")
@@ -235,8 +268,12 @@ async def get_overview(
     return {
         "total_users": total_users,
         "active_users_24h": active_users,
+        "active_vip_count": active_vip_count,
+        "today_revenue_pkr": today_revenue_pkr,
+        "today_revenue_usd_cents": today_revenue_usd_cents,
         "total_messages": total_messages,
         "today_messages": today_messages,
+        "avg_latency_ms": round(float(avg_latency), 1) if avg_latency is not None else None,
         "enabled_characters": enabled_characters,
         "pending_orders": pending_orders,
         "open_tickets": open_tickets,
@@ -252,7 +289,69 @@ async def get_overview(
         "webhook_url": settings.webhook_full_url if settings.effective_telegram_mode == "webhook" else "",
         "bots_summary": bots_summary,
         "support_bot": support_bot_summary,
+        "resources": ai_engine.get_system_resources(),
         "ai": ai_health,
+    }
+
+
+@router.get("/analytics/timeseries")
+def get_analytics_timeseries(
+    days: int = Query(default=7),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return 7-day or 30-day chart series for New Users, Daily Active Chats, and Revenue (PKR/USD)."""
+    span = 30 if days >= 15 else 7
+    today_d = datetime.now(timezone.utc).date()
+    date_keys = [today_d - timedelta(days=offset) for offset in range(span - 1, -1, -1)]
+    idx_map = {d: i for i, d in enumerate(date_keys)}
+
+    new_users = [0] * span
+    daily_chats = [0] * span
+    revenue_pkr = [0] * span
+    revenue_usd_cents = [0] * span
+
+    start_dt = datetime.combine(date_keys[0], datetime.min.time(), tzinfo=timezone.utc)
+
+    for (created_at,) in db.execute(select(User.created_at).where(User.created_at >= start_dt)).all():
+        if created_at:
+            d = created_at.date()
+            if d in idx_map:
+                new_users[idx_map[d]] += 1
+
+    for (created_at,) in db.execute(select(Message.created_at).where(Message.created_at >= start_dt)).all():
+        if created_at:
+            d = created_at.date()
+            if d in idx_map:
+                daily_chats[idx_map[d]] += 1
+
+    orders = db.scalars(
+        select(SubscriptionOrder).where(
+            SubscriptionOrder.status == "approved",
+            SubscriptionOrder.reviewed_at >= start_dt,
+        )
+    ).all()
+    for o in orders:
+        if o.reviewed_at:
+            d = o.reviewed_at.date()
+            if d in idx_map:
+                i = idx_map[d]
+                revenue_pkr[i] += int(getattr(o, "amount_pkr", 0) or 0)
+                revenue_usd_cents[i] += int(getattr(o, "amount_usd_cents", 0) or 0)
+
+    return {
+        "days": span,
+        "labels": [d.strftime("%b %d") for d in date_keys],
+        "new_users": new_users,
+        "daily_chats": daily_chats,
+        "revenue_pkr": revenue_pkr,
+        "revenue_usd_cents": revenue_usd_cents,
+        "totals": {
+            "new_users": sum(new_users),
+            "daily_chats": sum(daily_chats),
+            "revenue_pkr": sum(revenue_pkr),
+            "revenue_usd_cents": sum(revenue_usd_cents),
+        },
     }
 
 
@@ -260,6 +359,7 @@ async def get_overview(
 def list_users(
     q: str = Query(default="", max_length=100),
     status_filter: str = Query(default="all"),
+    segment: str = Query(default="all"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
@@ -268,6 +368,9 @@ def list_users(
     stmt = select(User).order_by(User.last_active_at.desc())
     if status_filter in {"active", "suspended", "blocked"}:
         stmt = stmt.where(User.status == status_filter)
+    seg = (segment or "all").strip().lower()
+    if seg == "banned":
+        stmt = stmt.where(User.status.in_(["blocked", "suspended"]))
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.outerjoin(TelegramAccount, TelegramAccount.user_id == User.id).where(
@@ -276,15 +379,31 @@ def list_users(
             | (TelegramAccount.username.ilike(like))
         )
 
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    users = list(db.scalars(stmt.offset(offset).limit(limit)).all())
+    all_matching = list(db.scalars(stmt).all())
     today = date.today()
-
     items: list[dict[str, Any]] = []
-    for u in users:
+    for u in all_matching:
         plan, sub = get_active_plan_for_user(db, u.id)
+        is_vip = plan.code not in {"free", "admin"} and sub is not None
+        has_expired = bool(
+            not is_vip
+            and db.scalar(
+                select(func.count(Subscription.id)).where(
+                    Subscription.user_id == u.id,
+                    Subscription.status == "expired",
+                )
+            )
+        )
+        if seg == "vip" and not is_vip:
+            continue
+        if seg == "free" and (is_vip or plan.code != "free"):
+            continue
+        if seg == "expired" and not has_expired:
+            continue
+
         usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == u.id, UsageRecord.usage_date == today))
         char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
+        bonus_msgs = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
         items.append(
             {
                 "id": u.id,
@@ -293,10 +412,15 @@ def list_users(
                 "telegram_user_id": u.telegram_account.telegram_user_id if u.telegram_account else None,
                 "status": u.status,
                 "plan": plan.code,
+                "plan_name": plan.name,
+                "is_vip": is_vip,
+                "has_expired_sub": has_expired,
                 "subscription_expires_at": sub.expires_at.isoformat() if sub and sub.expires_at else None,
+                "bonus_messages": bonus_msgs,
+                "referral_count": int(getattr(u, "referral_count", 0) or 0),
                 "selected_character": char.name if char else None,
                 "messages_today": usage.messages_sent if usage else 0,
-                "daily_limit": plan.daily_message_limit,
+                "daily_limit": int(plan.daily_message_limit) + max(0, bonus_msgs),
                 "credit_balance": u.credit_balance,
                 "preferred_language": u.preferred_language,
                 "response_mode": u.response_mode,
@@ -306,7 +430,46 @@ def list_users(
                 "created_at": u.created_at.isoformat() if u.created_at else None,
             }
         )
-    return {"total": total, "items": items}
+    total = len(items)
+    return {"total": total, "items": items[offset : offset + limit]}
+
+
+@router.post("/users/{user_id}/grant-plan")
+async def admin_grant_or_extend_plan(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Manually grant a plan, extend active expiry days, or add bonus daily messages."""
+    from app.services.usage_service import extend_or_grant_plan
+
+    admin, session = auth
+    verify_csrf(request, session)
+    if not db.get(User, user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    body = await request.json()
+    plan_code = str(body.get("plan_code", "premium")).strip().lower()
+    extend_days = max(0, min(3650, int(body.get("extend_days") if body.get("extend_days") is not None else 30)))
+    bonus_messages = max(0, min(10000, int(body.get("bonus_messages") or 0)))
+    try:
+        sub = extend_or_grant_plan(
+            db,
+            user_id=user_id,
+            plan_code=plan_code,
+            extend_days=extend_days,
+            bonus_messages=bonus_messages,
+            actor_admin_id=admin.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return {
+        "subscription_id": sub.id,
+        "plan_code": plan_code,
+        "bonus_messages": int(getattr(sub, "bonus_messages", 0) or 0),
+        "expires_at": sub.expires_at.isoformat() if sub.expires_at else None,
+    }
 
 
 @router.patch("/users/{user_id}/status")
@@ -832,6 +995,9 @@ def list_plans(
                 "allow_premium_characters": p.allow_premium_characters,
                 "monthly_credits": p.monthly_credits,
                 "price_usd_cents": p.price_usd_cents,
+                "price_pkr": int(getattr(p, "price_pkr", 0) or 0),
+                "duration_days": int(getattr(p, "duration_days", 30) or 30),
+                "perks_text": str(getattr(p, "perks_text", "") or ""),
             }
             for p in plans
         ]
@@ -1364,8 +1530,9 @@ async def admin_telegram_broadcast(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Send a rate-limited announcement to active Telegram users across Alina, Ryan, or both bots."""
+    """Send a rate-limited (~20 msgs/s) rich announcement with optional image & CTA button to targeted segments."""
     import asyncio
+    from urllib.parse import urlparse
     import httpx
     from app.models.user import UserPreference
 
@@ -1376,17 +1543,37 @@ async def admin_telegram_broadcast(
     dry_run = bool(body.get("dry_run", True))
     raw_bot = str(body.get("bot_key", "all")).strip().lower()
     audience = str(body.get("audience", "all")).strip().lower()
+    segment = str(body.get("segment", "all")).strip().lower()
     parse_mode_raw = str(body.get("parse_mode", "plain")).strip()
     silent = bool(body.get("silent", False))
+    image_url = str(body.get("image_url", "")).strip()
+    cta_text = str(body.get("cta_text", "")).strip()[:64]
+    cta_url = str(body.get("cta_url", "")).strip()[:300]
 
     if raw_bot not in {"all", *ALL_BOT_KEYS}:
-        raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, or default.")
+        raise HTTPException(status_code=400, detail="bot_key must be all, alina, ryan, support, or default.")
     if audience not in {"all", "active_7d", "active_24h"}:
         raise HTTPException(status_code=400, detail="audience must be all, active_7d, or active_24h.")
+    if segment not in {"all", "free", "expired_vip", "active_vip"}:
+        raise HTTPException(status_code=400, detail="segment must be all, free, expired_vip, or active_vip.")
     if parse_mode_raw.lower() not in {"plain", "html"}:
         raise HTTPException(status_code=400, detail="parse_mode must be plain or HTML.")
     if len(text) < 3 or len(text) > 1500:
         raise HTTPException(status_code=400, detail="Message must be between 3 and 1500 characters.")
+
+    def _safe_https_url(val: str) -> str:
+        if not val:
+            return ""
+        parsed = urlparse(val)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="URLs must start with http:// or https://.")
+        host = (parsed.hostname or "").lower()
+        if host in {"localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254"}:
+            raise HTTPException(status_code=400, detail="Internal/loopback URLs are not allowed.")
+        return val
+
+    safe_image_url = _safe_https_url(image_url)
+    safe_cta_url = _safe_https_url(cta_url) if cta_text else ""
 
     settings = get_settings()
     tg_apps = getattr(request.app.state, "telegram_apps", None) or {}
@@ -1398,7 +1585,6 @@ async def admin_telegram_broadcast(
         if settings.bot_token_for("default") or "default" in tg_apps:
             target_keys = ["default"]
 
-    # Build active Telegram chat lookup with optional recency filter
     user_stmt = (
         select(TelegramAccount)
         .join(User, User.id == TelegramAccount.user_id)
@@ -1409,11 +1595,30 @@ async def admin_telegram_broadcast(
     elif audience == "active_24h":
         user_stmt = user_stmt.where(User.last_active_at >= datetime.now(timezone.utc) - timedelta(hours=24))
 
-    active_accounts = {
-        acc.user_id: int(acc.chat_id)
-        for acc in db.scalars(user_stmt).all()
-        if acc.chat_id is not None
-    }
+    active_accounts: dict[str, int] = {}
+    for acc in db.scalars(user_stmt).all():
+        if acc.chat_id is None:
+            continue
+        if segment != "all":
+            plan, sub = get_active_plan_for_user(db, acc.user_id)
+            is_vip = plan.code not in {"free", "admin"} and sub is not None
+            if segment == "active_vip" and not is_vip:
+                continue
+            if segment == "free" and is_vip:
+                continue
+            if segment == "expired_vip":
+                has_exp = bool(
+                    not is_vip
+                    and db.scalar(
+                        select(func.count(Subscription.id)).where(
+                            Subscription.user_id == acc.user_id,
+                            Subscription.status == "expired",
+                        )
+                    )
+                )
+                if not has_exp:
+                    continue
+        active_accounts[acc.user_id] = int(acc.chat_id)
 
     deliveries: list[tuple[str, int]] = []
     seen_pairs: set[tuple[str, int]] = set()
@@ -1438,7 +1643,11 @@ async def admin_telegram_broadcast(
                     )
                 ).all()
             )
-            for uid in conv_uids | msg_uids | pref_uids:
+            matched_uids = conv_uids | msg_uids | pref_uids
+            # For segment-targeted broadcasts on support/default, include matching users even without bot conversation history
+            if not matched_uids and segment != "all":
+                matched_uids = set(active_accounts.keys())
+            for uid in matched_uids:
                 chat_id = active_accounts.get(uid)
                 if chat_id is not None:
                     pair = (bk, chat_id)
@@ -1452,6 +1661,7 @@ async def admin_telegram_broadcast(
             "dry_run": True,
             "bot_key": raw_bot,
             "audience": audience,
+            "segment": segment,
             "recipients": len(deliveries),
             "per_bot_recipients": per_bot_counts,
         }
@@ -1464,6 +1674,15 @@ async def admin_telegram_broadcast(
         )
 
     tg_parse_mode = "HTML" if parse_mode_raw.lower() == "html" else None
+    reply_markup_dict = {"inline_keyboard": [[{"text": cta_text, "url": safe_cta_url}]]} if (cta_text and safe_cta_url) else None
+    tg_markup = None
+    if reply_markup_dict:
+        try:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            tg_markup = InlineKeyboardMarkup([[InlineKeyboardButton(cta_text, url=safe_cta_url)]])
+        except Exception:
+            tg_markup = None
+
     sent = 0
     failed = 0
     per_bot_results: dict[str, dict[str, int]] = {k: {"sent": 0, "failed": 0} for k in target_keys}
@@ -1475,25 +1694,39 @@ async def admin_telegram_broadcast(
             ok = False
             if tg_app is not None:
                 try:
-                    await tg_app.bot.send_message(
-                        chat_id=chat_id,
-                        text=text,
-                        parse_mode=tg_parse_mode,
-                        disable_notification=silent,
-                    )
+                    if safe_image_url:
+                        await tg_app.bot.send_photo(
+                            chat_id=chat_id,
+                            photo=safe_image_url,
+                            caption=text[:1024],
+                            parse_mode=tg_parse_mode,
+                            disable_notification=silent,
+                            reply_markup=tg_markup,
+                        )
+                    else:
+                        await tg_app.bot.send_message(
+                            chat_id=chat_id,
+                            text=text,
+                            parse_mode=tg_parse_mode,
+                            disable_notification=silent,
+                            reply_markup=tg_markup,
+                        )
                     ok = True
                 except Exception:
                     ok = False
             elif token:
-                payload_json: dict[str, Any] = {
-                    "chat_id": chat_id,
-                    "text": text,
-                    "disable_notification": silent,
-                }
+                endpoint = "sendPhoto" if safe_image_url else "sendMessage"
+                payload_json: dict[str, Any] = (
+                    {"chat_id": chat_id, "photo": safe_image_url, "caption": text[:1024], "disable_notification": silent}
+                    if safe_image_url
+                    else {"chat_id": chat_id, "text": text, "disable_notification": silent}
+                )
                 if tg_parse_mode:
                     payload_json["parse_mode"] = tg_parse_mode
+                if reply_markup_dict:
+                    payload_json["reply_markup"] = reply_markup_dict
                 try:
-                    resp = await http_client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload_json)
+                    resp = await http_client.post(f"https://api.telegram.org/bot{token}/{endpoint}", json=payload_json)
                     ok = bool(resp.status_code == 200 and resp.json().get("ok"))
                 except Exception:
                     ok = False
@@ -1504,7 +1737,7 @@ async def admin_telegram_broadcast(
             else:
                 failed += 1
                 per_bot_results.setdefault(bk, {"sent": 0, "failed": 0})["failed"] += 1
-            await asyncio.sleep(0.06)
+            await asyncio.sleep(0.05)  # ~20 msgs/sec Telegram rate limit
 
     write_audit_log(
         db,
@@ -1515,6 +1748,9 @@ async def admin_telegram_broadcast(
         details={
             "bot_key": raw_bot,
             "audience": audience,
+            "segment": segment,
+            "has_image": bool(safe_image_url),
+            "has_cta": bool(safe_cta_url),
             "parse_mode": "HTML" if tg_parse_mode else "plain",
             "silent": silent,
             "sent": sent,
@@ -1529,6 +1765,7 @@ async def admin_telegram_broadcast(
         "dry_run": False,
         "bot_key": raw_bot,
         "audience": audience,
+        "segment": segment,
         "recipients": len(deliveries),
         "sent": sent,
         "failed": failed,
@@ -2417,6 +2654,9 @@ async def admin_create_plan(
         allow_premium_characters=bool(body.get("allow_premium_characters", True)),
         monthly_credits=max(0, min(100000, int(body.get("monthly_credits") or 0))),
         price_usd_cents=max(0, min(1000000, int(body.get("price_usd_cents") or 0))),
+        price_pkr=max(0, min(10000000, int(body.get("price_pkr") or 0))),
+        duration_days=max(1, min(3650, int(body.get("duration_days") or 30))),
+        perks_text=str(body.get("perks_text", "")).strip()[:400],
         is_active=True,
     )
     db.add(plan)
@@ -2434,6 +2674,9 @@ async def admin_create_plan(
         "allow_premium_characters": plan.allow_premium_characters,
         "monthly_credits": plan.monthly_credits,
         "price_usd_cents": plan.price_usd_cents,
+        "price_pkr": int(getattr(plan, "price_pkr", 0) or 0),
+        "duration_days": int(getattr(plan, "duration_days", 30) or 30),
+        "perks_text": str(getattr(plan, "perks_text", "") or ""),
     }
 
 
@@ -2466,6 +2709,12 @@ async def admin_update_plan(
         plan.monthly_credits = max(0, min(100000, int(body["monthly_credits"])))
     if "price_usd_cents" in body and body["price_usd_cents"] is not None:
         plan.price_usd_cents = max(0, min(1000000, int(body["price_usd_cents"])))
+    if "price_pkr" in body and body["price_pkr"] is not None:
+        plan.price_pkr = max(0, min(10000000, int(body["price_pkr"])))
+    if "duration_days" in body and body["duration_days"] is not None:
+        plan.duration_days = max(1, min(3650, int(body["duration_days"])))
+    if "perks_text" in body:
+        plan.perks_text = str(body["perks_text"]).strip()[:400]
 
     write_audit_log(db, action="billing.plan_updated", actor_id=admin.id, target_type="plan", target_id=plan.id, details={"code": plan.code})
     db.commit()
@@ -2480,6 +2729,9 @@ async def admin_update_plan(
         "allow_premium_characters": plan.allow_premium_characters,
         "monthly_credits": plan.monthly_credits,
         "price_usd_cents": plan.price_usd_cents,
+        "price_pkr": int(getattr(plan, "price_pkr", 0) or 0),
+        "duration_days": int(getattr(plan, "duration_days", 30) or 30),
+        "perks_text": str(getattr(plan, "perks_text", "") or ""),
     }
 
 
@@ -2536,7 +2788,13 @@ def admin_list_subscription_orders(
                 "duration_days": o.duration_days,
                 "payment_method": o.payment_method,
                 "payment_reference": o.payment_reference,
+                "has_proof": bool(getattr(o, "proof_image_path", "")),
+                "proof_url": f"/api/admin/billing/orders/{o.id}/proof" if getattr(o, "proof_image_path", "") else None,
                 "amount_label": o.amount_label,
+                "amount_pkr": int(getattr(o, "amount_pkr", 0) or 0),
+                "amount_usd_cents": int(getattr(o, "amount_usd_cents", 0) or 0),
+                "coupon_code": str(getattr(o, "coupon_code", "") or ""),
+                "discount_applied": str(getattr(o, "discount_applied", "") or ""),
                 "status": o.status,
                 "admin_note": o.admin_note,
                 "created_at": o.created_at.isoformat() if o.created_at else None,
@@ -2546,6 +2804,26 @@ def admin_list_subscription_orders(
     return {"items": items}
 
 
+@router.get("/billing/orders/{order_id}/proof")
+def admin_get_order_proof_image(
+    order_id: str,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+):
+    """Serve uploaded payment proof screenshot strictly to authenticated admins with path confinement."""
+    from fastapi.responses import FileResponse
+    from app.services.support_service import resolve_payment_proof_path
+
+    order = db.get(SubscriptionOrder, order_id)
+    if not order or not getattr(order, "proof_image_path", ""):
+        raise HTTPException(status_code=404, detail="No proof screenshot attached to this order.")
+    path = resolve_payment_proof_path(order.proof_image_path)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Proof screenshot file not found.")
+    media = "image/png" if path.suffix.lower() == ".png" else ("image/webp" if path.suffix.lower() == ".webp" else "image/jpeg")
+    return FileResponse(str(path), media_type=media, headers={"Cache-Control": "private, max-age=300"})
+
+
 @router.post("/billing/orders/{order_id}/review")
 async def admin_review_subscription_order(
     order_id: str,
@@ -2553,7 +2831,7 @@ async def admin_review_subscription_order(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    from app.services.support_service import notify_telegram_user, review_subscription_order
+    from app.services.support_service import notify_telegram_user, notify_telegram_user_all_bots, review_subscription_order
 
     admin, session = auth
     verify_csrf(request, session)
@@ -2583,14 +2861,24 @@ async def admin_review_subscription_order(
         else f"⚠️ Payment request #{order.id[:8]} was not approved."
         + (f"\nReason: {order.admin_note}" if order.admin_note else "\nContact support for help.")
     )
-    notified = await notify_telegram_user(
-        request.app.state,
-        db,
-        user_id=order.user_id,
-        preferred_bot_key=order.bot_key,
-        fallback_chat_id=order.telegram_chat_id,
-        text=notify_msg,
-    )
+    if order.status == "approved":
+        delivered_count = await notify_telegram_user_all_bots(
+            request.app.state,
+            db,
+            user_id=order.user_id,
+            fallback_chat_id=order.telegram_chat_id,
+            text=notify_msg,
+        )
+        notified = delivered_count > 0
+    else:
+        notified = await notify_telegram_user(
+            request.app.state,
+            db,
+            user_id=order.user_id,
+            preferred_bot_key=order.bot_key,
+            fallback_chat_id=order.telegram_chat_id,
+            text=notify_msg,
+        )
 
     return {
         "id": order.id,
@@ -2613,12 +2901,15 @@ def admin_list_promo_codes(
                 "id": p.id,
                 "code": p.code,
                 "reward_type": p.reward_type,
+                "discount_type": str(getattr(p, "discount_type", "none") or "none"),
+                "discount_value": int(getattr(p, "discount_value", 0) or 0),
                 "plan_code": p.plan_code,
                 "days": p.days,
                 "credits_amount": p.credits_amount,
                 "max_uses": p.max_uses,
                 "used_count": p.used_count,
                 "is_active": bool(p.is_active),
+                "expires_at": p.expires_at.isoformat() if p.expires_at else None,
                 "note": p.note,
                 "created_at": p.created_at.isoformat() if p.created_at else None,
             }
@@ -2645,33 +2936,59 @@ async def admin_create_promo_code(
         raise HTTPException(status_code=409, detail="Promo code already exists.")
 
     reward_type = str(body.get("reward_type", "plan_days")).strip().lower()
-    if reward_type not in {"plan_days", "credits"}:
+    if reward_type not in {"plan_days", "credits", "percent", "flat_pkr"}:
         reward_type = "plan_days"
+
+    discount_type = str(body.get("discount_type", "")).strip().lower()
+    if reward_type in {"percent", "flat_pkr"}:
+        discount_type = reward_type
+    elif discount_type not in {"none", "percent", "flat_pkr"}:
+        discount_type = "none"
+
+    raw_dval = body.get("discount_value")
+    discount_value = max(0, min(100000, int(raw_dval or 0))) if raw_dval not in (None, "") else 0
+    if discount_type == "percent":
+        discount_value = max(1, min(100, discount_value or 10))
+
+    expires_at = None
+    raw_exp = str(body.get("expires_at") or "").strip()
+    if raw_exp:
+        try:
+            parsed = datetime.fromisoformat(raw_exp.replace("Z", "+00:00"))
+            expires_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid expires_at date format (use YYYY-MM-DD).")
 
     promo = PromoCode(
         code=code,
         reward_type=reward_type,
+        discount_type=discount_type,
+        discount_value=discount_value,
         plan_code=str(body.get("plan_code", "premium")).strip().lower() or "premium",
         days=max(1, min(365, int(body.get("days") or 30))),
         credits_amount=max(0, min(100000, int(body.get("credits_amount") or 0))),
         max_uses=max(1, min(100000, int(body.get("max_uses") or 25))),
         is_active=True,
+        expires_at=expires_at,
         note=str(body.get("note", "")).strip()[:180],
     )
     db.add(promo)
     db.flush()
-    write_audit_log(db, action="billing.promo_created", actor_id=admin.id, target_type="promo_code", target_id=promo.id, details={"code": promo.code})
+    write_audit_log(db, action="billing.promo_created", actor_id=admin.id, target_type="promo_code", target_id=promo.id, details={"code": promo.code, "discount_type": discount_type, "discount_value": discount_value})
     db.commit()
     return {
         "id": promo.id,
         "code": promo.code,
         "reward_type": promo.reward_type,
+        "discount_type": promo.discount_type,
+        "discount_value": promo.discount_value,
         "plan_code": promo.plan_code,
         "days": promo.days,
         "credits_amount": promo.credits_amount,
         "max_uses": promo.max_uses,
         "used_count": promo.used_count,
         "is_active": promo.is_active,
+        "expires_at": promo.expires_at.isoformat() if promo.expires_at else None,
         "note": promo.note,
     }
 
@@ -2886,4 +3203,62 @@ def admin_delete_payment_method(
     )
     db.commit()
     return {"status": "deleted"}
+
+
+# ==================== SUPPORT BOT AI KNOWLEDGE & PERSONA STUDIO ====================
+
+
+@router.get("/support/knowledge")
+def admin_get_support_knowledge(
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import get_support_faq_kb
+
+    return get_support_faq_kb(db)
+
+
+@router.patch("/support/knowledge")
+async def admin_update_support_knowledge(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.support_service import save_support_faq_kb
+
+    admin, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    saved = save_support_faq_kb(
+        db,
+        knowledge_text=str(body.get("knowledge_text") or ""),
+        persona_note=str(body.get("persona_note") or ""),
+    )
+    write_audit_log(db, action="support.knowledge_updated", actor_id=admin.id, target_type="system_settings", target_id="support_faq_kb")
+    db.commit()
+    return saved
+
+
+@router.post("/support/test-reply")
+async def admin_test_support_reply(
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Test how the Support Bot AI responds in EN, Urdu, or Roman Urdu using live DB plans & FAQ KB."""
+    from app.services.support_service import build_support_ai_reply
+
+    _, session = auth
+    verify_csrf(request, session)
+    body = await request.json()
+    msg = str(body.get("message") or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Enter a test question for the Support Bot.")
+    return await build_support_ai_reply(
+        db,
+        user_message=msg,
+        user_snapshot="User: Test Preview | Plan: Free | Used today: 10/25 | Credits: 0",
+        record_hits=False,
+    )
+
 
