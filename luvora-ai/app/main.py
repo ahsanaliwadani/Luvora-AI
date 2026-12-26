@@ -65,8 +65,16 @@ async def lifespan(app: FastAPI):
                 drop_pending_updates=True,
             )
 
+    # Warm up the active local AI model in the background so boot stays instant
+    import asyncio
+    from app.services.ai_engine import ai_engine
+
+    warmup_task = asyncio.create_task(ai_engine.warmup())
+
     yield
 
+    if not warmup_task.done():
+        warmup_task.cancel()
     if tg_app is not None:
         await tg_app.stop()
         await tg_app.shutdown()

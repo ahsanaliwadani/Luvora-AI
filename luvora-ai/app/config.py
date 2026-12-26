@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     ollama_host: str = "http://127.0.0.1:11434"
     ollama_primary_model: str = "qwen2.5:1.5b-instruct-q4_K_M"
     ollama_fallback_model: str = "qwen2.5:0.5b-instruct-q4_K_M"
-    ollama_timeout_seconds: int = Field(default=60, ge=5, le=300)
+    ollama_timeout_seconds: int = Field(default=90, ge=5, le=300)
     ollama_max_retries: int = Field(default=1, ge=0, le=3)
     ollama_concurrency_limit: int = Field(default=1, ge=1, le=4)
     ollama_queue_max_size: int = Field(default=10, ge=1, le=100)

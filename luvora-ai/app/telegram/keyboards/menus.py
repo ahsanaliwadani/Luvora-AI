@@ -27,8 +27,8 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("Choose Character", callback_data="menu:characters:0"),
-                InlineKeyboardButton("My Profile", callback_data="menu:profile"),
+                InlineKeyboardButton("Characters", callback_data="menu:characters:0"),
+                InlineKeyboardButton("Profile", callback_data="menu:profile"),
             ],
             [
                 InlineKeyboardButton("Memory", callback_data="menu:memory"),
@@ -36,11 +36,11 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton("Language", callback_data="menu:language"),
-                InlineKeyboardButton("Plans & Credits", callback_data="menu:subscribe"),
+                InlineKeyboardButton("Plans", callback_data="menu:subscribe"),
             ],
             [
-                InlineKeyboardButton("Reset Chat", callback_data="menu:reset_confirm"),
-                InlineKeyboardButton("Privacy & Data", callback_data="menu:privacy"),
+                InlineKeyboardButton("Reset", callback_data="menu:reset_confirm"),
+                InlineKeyboardButton("Privacy", callback_data="menu:privacy"),
             ],
         ]
     )

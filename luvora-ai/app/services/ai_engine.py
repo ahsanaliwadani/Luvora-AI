@@ -363,6 +363,43 @@ class OllamaAIEngine:
                 self._active = max(0, self._active - 1)
             self._semaphore.release()
 
+    async def warmup(self, model_override: str | None = None) -> dict[str, Any]:
+        """Preload the active model into RAM (keep_alive=-1) so the first user message responds immediately."""
+        start = time.monotonic()
+        reachable, installed, err = await self.list_installed_models(use_cache=False)
+        if not reachable:
+            logger.warning("Ollama warmup skipped: server unreachable (%s)", err)
+            return {"ok": False, "model": "", "latency_ms": 0, "error": err or "Ollama unreachable"}
+
+        target = model_override.strip() if model_override else self._choose_model(installed, memory_pressure=False)
+        if not target:
+            logger.warning("Ollama warmup skipped: no models installed")
+            return {"ok": False, "model": "", "latency_ms": 0, "error": "No models installed"}
+
+        keep_alive_val: str | int = -1 if self.settings.ollama_keep_alive == "-1" else self.settings.ollama_keep_alive
+        payload = {
+            "model": target,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+            "keep_alive": keep_alive_val,
+            "options": {
+                "num_predict": 1,
+                "num_ctx": self.num_ctx,
+                "num_thread": self._effective_threads(),
+            },
+        }
+        try:
+            client = self._get_client()
+            resp = await client.post("/api/chat", json=payload, timeout=120.0)
+            resp.raise_for_status()
+            latency_ms = int((time.monotonic() - start) * 1000)
+            logger.info("Ollama model '%s' warmed and pinned in RAM (%d ms)", target, latency_ms)
+            return {"ok": True, "model": target, "latency_ms": latency_ms, "error": None}
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            logger.warning("Ollama warmup failed for '%s': %s", target, err_msg)
+            return {"ok": False, "model": target, "latency_ms": int((time.monotonic() - start) * 1000), "error": err_msg}
+
 
 # Shared singleton for FastAPI + Telegram bot handlers
 ai_engine = OllamaAIEngine()

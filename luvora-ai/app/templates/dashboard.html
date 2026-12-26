@@ -4,55 +4,141 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{{ app_name }} — Admin Console</title>
-  <link rel="stylesheet" href="/static/app.css" />
+  <meta name="description" content="Manage your self-hosted Luvora AI Telegram companion platform, characters, local AI models, users, diagnostics, and backups." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/app.css?v=2" />
 </head>
 <body>
   <div id="auth-screen" class="auth-shell hidden">
     <div class="auth-card">
-      <h1 class="brand-wordmark">Luvora AI</h1>
-      <p id="auth-subtitle" class="muted">Sign in to manage your self-hosted Telegram AI companion platform.</p>
-      <div id="auth-error" class="alert error hidden"></div>
+      <div class="auth-head">
+        <div class="brand-mark" aria-hidden="true">LA</div>
+        <div>
+          <h1 class="brand-wordmark">Luvora AI</h1>
+          <p class="auth-kicker">Administration Console</p>
+        </div>
+      </div>
+      <p id="auth-subtitle" class="muted auth-sub">Sign in to manage your self-hosted Telegram AI companion platform.</p>
+      <div id="auth-error" class="alert error hidden" role="alert"></div>
       <form id="login-form" class="form-stack">
-        <label>Username<input type="text" id="login-username" autocomplete="username" required /></label>
-        <label>Password<input type="password" id="login-password" autocomplete="current-password" required /></label>
-        <button type="submit" class="btn primary">Sign in</button>
+        <label class="field">
+          <span>Username</span>
+          <input type="text" id="login-username" autocomplete="username" placeholder="admin" required />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" id="login-password" autocomplete="current-password" placeholder="Enter your password" required />
+        </label>
+        <button type="submit" class="btn primary full-btn">Sign in</button>
       </form>
       <form id="bootstrap-form" class="form-stack hidden">
-        <label>Admin Username<input type="text" id="boot-username" pattern="[a-zA-Z0-9_.-]+" required /></label>
-        <label>Email (optional)<input type="email" id="boot-email" /></label>
-        <label>Password (min 10 chars)<input type="password" id="boot-password" minlength="10" required /></label>
-        <button type="submit" class="btn primary">Create Admin Account</button>
+        <label class="field">
+          <span>Admin Username</span>
+          <input type="text" id="boot-username" pattern="[a-zA-Z0-9_.-]+" placeholder="ahsanaliwadani" required />
+        </label>
+        <label class="field">
+          <span>Email (optional)</span>
+          <input type="email" id="boot-email" placeholder="you@example.com" />
+        </label>
+        <label class="field">
+          <span>Password (min 10 characters)</span>
+          <input type="password" id="boot-password" minlength="10" placeholder="Create a strong password" required />
+        </label>
+        <button type="submit" class="btn primary full-btn">Create Admin Account</button>
       </form>
     </div>
   </div>
 
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
-      <div class="sidebar-brand">Luvora AI</div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-mark sm" aria-hidden="true">LA</div>
+          <span class="sidebar-brand">Luvora AI</span>
+        </div>
+        <button id="sidebar-close-btn" class="icon-btn mobile-only" type="button" aria-label="Close navigation">&times;</button>
+      </div>
+
       <nav class="nav-list">
-        <button class="nav-item active" data-tab="overview">Overview</button>
-        <button class="nav-item" data-tab="users">Users</button>
-        <button class="nav-item" data-tab="characters">Characters</button>
-        <button class="nav-item" data-tab="ai">AI Settings</button>
-        <button class="nav-item" data-tab="conversations">Conversations</button>
-        <button class="nav-item" data-tab="billing">Subscriptions</button>
-        <button class="nav-item" data-tab="analytics">Analytics</button>
-        <button class="nav-item" data-tab="settings">System Settings</button>
+        <button class="nav-item active" type="button" data-tab="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="users">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Users</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="characters">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 3 2 5 2 8h8c0-3 2-5 2-8a6 6 0 0 0-6-6Z"/><path d="M9 21h6"/></svg>
+          <span>Characters</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="ai">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span>AI Engine</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="conversations">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Conversations</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="billing">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          <span>Plans &amp; Ledger</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="analytics">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          <span>Analytics &amp; Audit</span>
+        </button>
+        <button class="nav-item" type="button" data-tab="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/></svg>
+          <span>System &amp; Ops</span>
+        </button>
       </nav>
+
       <div class="sidebar-footer">
-        <div id="admin-badge" class="muted small"></div>
-        <button id="logout-btn" class="btn ghost small-btn">Sign out</button>
+        <div class="admin-meta">
+          <div id="admin-badge" class="admin-name">Admin</div>
+          <div id="admin-role" class="muted small">Operator</div>
+        </div>
+        <button id="logout-btn" class="btn ghost small-btn full-btn" type="button">Sign out</button>
       </div>
     </aside>
-    <main class="main-content">
+
+    <div class="main-content">
       <header class="topbar">
-        <h2 id="page-title">Overview</h2>
-        <button id="refresh-btn" class="btn ghost small-btn">Refresh</button>
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="breadcrumb">
+            <span class="crumb-root">Luvora AI</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <h2 id="page-title" class="page-title">Overview</h2>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="last-updated" class="muted small mono hide-sm"></span>
+          <button id="refresh-btn" class="btn ghost small-btn" type="button">Refresh</button>
+        </div>
       </header>
-      <section id="tab-content" class="tab-content"></section>
-    </main>
+      <main id="tab-content" class="tab-content"></main>
+    </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title">Dialog</h3>
+        <button id="modal-close-btn" class="icon-btn" type="button" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

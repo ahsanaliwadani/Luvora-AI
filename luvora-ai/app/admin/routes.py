@@ -493,6 +493,28 @@ async def update_ai_settings(
     return {"status": "updated", "health": await ai_engine.check_health()}
 
 
+@router.post("/ai/warmup")
+async def admin_warmup_ai(
+    request: Request,
+    model: str | None = Query(default=None),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    admin, session = auth
+    verify_csrf(request, session)
+    result = await ai_engine.warmup(model_override=model)
+    write_audit_log(
+        db,
+        action="ai.warmup",
+        actor_id=admin.id,
+        target_type="ai_engine",
+        target_id=result.get("model") or "auto",
+        details={"ok": result["ok"], "latency_ms": result["latency_ms"]},
+    )
+    db.commit()
+    return result
+
+
 @router.get("/conversations")
 def list_conversation_metadata(
     flagged_only: bool = Query(default=False),

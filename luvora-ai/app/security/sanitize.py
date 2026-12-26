@@ -127,15 +127,17 @@ def detect_intent_hint(text: str) -> str:
     low = strip_invisible_chars(text or "").lower().strip()
     if not low:
         return "general"
-    if re.search(r"\b(sad|stressed|anxious|tired|worried|upset|tension|pareshan|udaas)\b", low):
+    if re.search(r"\b(sad|stressed|anxious|tired|worried|upset|tension|pareshan|udaas|lonely|akela)\b", low):
         return "supportive"
-    if re.search(r"\b(joke|funny|laugh|mazaak|hasao|bore)\b", low):
+    if re.search(r"\b(joke|funny|laugh|mazaak|hasao|bore|bored)\b", low):
         return "playful"
     if re.search(r"\b(code|python|bug|error|script|linux|server|api|sql|how to|explain|sikhao)\b", low):
         return "structured_help"
     if re.search(r"\b(story|idea|brainstorm|poem|creative|kahani|design)\b", low):
         return "creative"
-    if re.search(r"^(hi|hello|hey|salam|assalam|aoa|yo)\b", low):
+    if re.search(r"\b(my love|janu|jaan|sweetheart|dear|bestie|miss you|miss u|cutie|pyare|pyari|dost|yaar)\b", low):
+        return "warm_friendly"
+    if re.search(r"^(hi+|hlo+|helo+|heloi+|hello+|hey+|salam|assalam|aoa|yo|good morning|good night|gm|gn)\b", low):
         return "greeting"
     return "general"
 
