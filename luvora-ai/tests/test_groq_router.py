@@ -915,6 +915,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert allowed is True
     assert limit == 999999
     assert active_plan.code == "unlimited"
+    db.commit()
 
     users_list = client.get("/api/admin/users?channel=telegram", headers=csrf)
     assert users_list.status_code == 200
@@ -967,6 +968,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert del_order.json()["status"] == "deleted"
     db.expire_all()
     assert db.get(SubscriptionOrder, order1.id) is None
+    db.commit()
     assert client.delete(f"/api/admin/billing/orders/{order1.id}", headers=csrf).status_code == 404
 
     # 4. Delete support ticket (404 on repeat)
@@ -975,6 +977,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert del_ticket.json()["status"] == "deleted"
     db.expire_all()
     assert db.get(SupportTicket, ticket1.id) is None
+    db.commit()
     assert client.delete(f"/api/admin/support/tickets/{ticket1.id}", headers=csrf).status_code == 404
 
     # 5. Delete user permanently (cascades orders/tickets/accounts)
@@ -985,10 +988,12 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert db.get(User, wa_user.id) is None
     assert db.get(SubscriptionOrder, order2.id) is None
     assert db.get(SupportTicket, ticket2.id) is None
+    db.commit()
     assert client.delete(f"/api/admin/users/{wa_user.id}", headers=csrf).status_code == 404
 
     # Also verify telegram user delete cascades TelegramAccount cleanly
     assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user.id).count() >= 1
+    db.commit()
     assert client.delete(f"/api/admin/users/{tg_user.id}", headers=csrf).status_code == 200
     db.expire_all()
     assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user.id).count() == 0
