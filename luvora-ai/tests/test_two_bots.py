@@ -448,7 +448,16 @@ def test_realtime_txt_training_upload_fetch_and_prompt_injection(client, db):
         headers={"X-CSRF-Token": csrf},
     )
     assert fetch_after.status_code == 200
-    assert fetch_after.json()["matches"] == []
+    assert not any(m.get("document_id") == doc["id"] for m in fetch_after.json()["matches"])
+
+    # Completely unrelated zero-overlap query must not return random built-in chunks
+    fetch_zero = client.post(
+        "/api/admin/training/test-fetch",
+        json={"bot_key": "alina", "query": "xylophone quantum submarine"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert fetch_zero.status_code == 200
+    assert fetch_zero.json()["matches"] == []
 
 
 def test_subscription_orders_promo_codes_tickets_and_support_webhook(client, db):

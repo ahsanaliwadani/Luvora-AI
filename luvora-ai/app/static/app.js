@@ -8,6 +8,8 @@
     userSearch: "",
     userStatus: "all",
     userSegment: "all",
+    userChannel: "all",
+    waQrAutoTimer: null,
     analyticsDays: 7,
     charSearch: "",
     charFilter: "all",
@@ -61,6 +63,7 @@
   const TAB_TITLES = {
     overview: "Overview",
     bots: "Bots & Broadcast",
+    whatsapp: "WhatsApp QR",
     users: "Users",
     characters: "Characters",
     conversations: "Conversations",
@@ -345,6 +348,10 @@
   });
 
   function switchTab(tab) {
+    if (state.waQrAutoTimer && tab !== "whatsapp") {
+      clearInterval(state.waQrAutoTimer);
+      state.waQrAutoTimer = null;
+    }
     state.activeTab = tab;
     document.querySelectorAll(".nav-item").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
@@ -380,6 +387,7 @@
     try {
       if (tab === "overview") await renderOverview();
       else if (tab === "bots") await renderBots();
+      else if (tab === "whatsapp") await renderWhatsApp();
       else if (tab === "users") await renderUsers();
       else if (tab === "characters") await renderCharacters();
       else if (tab === "conversations") await renderConversations();
@@ -707,20 +715,13 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>WhatsApp Channel (Self-Hosted WAHA)</h3>
-            <div class="card-sub">Free zero-fee WhatsApp NOWEB gateway on <span class="mono">127.0.0.1:3000</span> — unified with Telegram VIP plans via <span class="mono">/link</span>.</div>
+            <h3>WhatsApp Bridge &amp; QR Pairing</h3>
+            <div class="card-sub">Manage live QR pairing, anti-ban protections, and WhatsApp-only users in the dedicated <strong>WhatsApp QR</strong> tab.</div>
           </div>
-          <span class="${waConnected ? "status-ok" : (waNeedsQr ? "status-warn" : "status-err")} mono small">${escapeHtml(waState)}</span>
-        </div>
-        <div class="kv-list" style="margin-bottom:14px;">
-          <div class="kv-row"><span class="kv-key">Session</span><span class="kv-val mono">${escapeHtml(waStatus.session || "default")} (${escapeHtml(waStatus.engine || "NOWEB")})</span></div>
-          <div class="kv-row"><span class="kv-key">Connected Number</span><span class="kv-val mono">${waStatus.me_id ? escapeHtml(waStatus.me_id.split("@")[0]) : "Not paired yet"}</span></div>
-          <div class="kv-row"><span class="kv-key">WhatsApp Users</span><span class="kv-val mono">${waStatus.linked_users || 0}</span></div>
-        </div>
-        <div class="row-actions wrap">
-          <button type="button" class="btn primary small-btn" id="wa-qr-btn">Scan QR Code</button>
-          <button type="button" class="btn secondary small-btn" id="wa-restart-btn">Restart WhatsApp Session</button>
-          <button type="button" class="btn ghost small-btn" id="wa-refresh-btn">Refresh Status</button>
+          <div class="row-actions">
+            <span class="${waConnected ? "status-ok" : (waNeedsQr ? "status-warn" : "status-err")} mono small">${escapeHtml(waState)} · ${waStatus.linked_users || 0} user(s)</span>
+            <button type="button" class="btn primary small-btn" id="open-wa-tab-btn">Open WhatsApp QR</button>
+          </div>
         </div>
       </div>
 
@@ -996,6 +997,21 @@
 
                 <button type="submit" class="btn primary">Save ${escapeHtml(b.display_name)} Settings</button>
               </form>
+
+              <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:13px;">Bot Token &amp; Live Push</strong>
+                  <span class="muted small mono">${b.masked_token ? `${escapeHtml(b.masked_token)} (${escapeHtml(b.token_source || "env")})` : "No token set"}</span>
+                </div>
+                <form class="form-stack" data-bot-token-form="${escapeHtml(b.bot_key)}">
+                  <div class="row-actions" style="flex-wrap:wrap;">
+                    <input type="password" name="token" placeholder="Paste new @BotFather token to update & push..." autocomplete="off" style="flex:1;min-width:200px;" />
+                    <button type="submit" class="btn secondary small-btn">Save &amp; Push Live</button>
+                    <button type="button" class="btn ghost small-btn" data-bot-push="${escapeHtml(b.bot_key)}">Push Commands</button>
+                  </div>
+                </form>
+                <div id="bot-push-${escapeHtml(b.bot_key)}" style="margin-top:8px;"></div>
+              </div>
             </div>
           `;
         }).join("")}
@@ -1045,52 +1061,94 @@
               </div>
               <div><button type="submit" class="btn primary small-btn">Save Support Bot Settings</button></div>
             </form>
+
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:13px;">Support Bot Token &amp; Live Push</strong>
+                <span class="muted small mono">${sb.masked_token ? `${escapeHtml(sb.masked_token)} (${escapeHtml(sb.token_source || "env")})` : "No token set"}</span>
+              </div>
+              <form class="form-stack" data-bot-token-form="support">
+                <div class="row-actions" style="flex-wrap:wrap;">
+                  <input type="password" name="token" placeholder="Paste new Support @BotFather token to update & push..." autocomplete="off" style="flex:1;min-width:200px;" />
+                  <button type="submit" class="btn secondary small-btn">Save &amp; Push Live</button>
+                  <button type="button" class="btn ghost small-btn" data-bot-push="support">Push Commands</button>
+                </div>
+              </form>
+              <div id="bot-push-support" style="margin-top:8px;"></div>
+            </div>
           </div>
         `;
       })()}
     `;
 
-    // WhatsApp Control Card listeners
-    const waRefreshBtn = document.getElementById("wa-refresh-btn");
-    if (waRefreshBtn) waRefreshBtn.addEventListener("click", () => renderBots());
-    const waQrBtn = document.getElementById("wa-qr-btn");
-    if (waQrBtn) {
-      waQrBtn.addEventListener("click", () => {
-        openModal(
-          "Scan WhatsApp QR Code (WAHA)",
-          `
-            <p class="soft small" style="margin:0 0 10px;">Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code:</p>
-            <div style="text-align:center;background:#fff;padding:12px;border-radius:10px;">
-              <img class="proof-preview-img" src="/api/admin/whatsapp/qr?ts=${Date.now()}" alt="WhatsApp QR Code (if blank, session may already be WORKING or WAHA offline)" />
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn secondary" id="wa-qr-reload">Refresh QR</button>
-              <button type="button" class="btn ghost" id="wa-qr-close">Close</button>
-            </div>
-          `,
-          (mbody) => {
-            mbody.querySelector("#wa-qr-close").addEventListener("click", closeModal);
-            mbody.querySelector("#wa-qr-reload").addEventListener("click", () => {
-              mbody.querySelector("img").src = `/api/admin/whatsapp/qr?ts=${Date.now()}`;
-            });
-          }
-        );
-      });
-    }
-    const waRestartBtn = document.getElementById("wa-restart-btn");
-    if (waRestartBtn) {
-      waRestartBtn.addEventListener("click", async () => {
-        waRestartBtn.disabled = true;
+    const openWaTabBtn = document.getElementById("open-wa-tab-btn");
+    if (openWaTabBtn) openWaTabBtn.addEventListener("click", () => switchTab("whatsapp"));
+
+    // Per-bot token save & live push listeners (Alina, Ryan, Support)
+    els.tabContent.querySelectorAll("[data-bot-token-form]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const botKey = form.dataset.botTokenForm;
+        const input = form.querySelector('[name="token"]');
+        const token = String(input.value || "").trim();
+        const out = document.getElementById(`bot-push-${botKey}`);
+        if (!token) {
+          toast("Paste a @BotFather token first.", "err");
+          return;
+        }
+        const submitBtn = form.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verifying & Pushing...";
         try {
-          const res = await api("/api/admin/whatsapp/restart", { method: "POST" });
-          toast(res.ok ? "WhatsApp session restarted." : `Restart failed: ${res.error || "WAHA offline"}`, res.ok ? "ok" : "err");
-          renderBots();
+          const res = await api(`/api/admin/bots/${botKey}/token`, {
+            method: "PUT",
+            body: JSON.stringify({ token, push: true }),
+          });
+          input.value = "";
+          const pr = res.push_result || {};
+          toast(`Saved & pushed token for @${res.username || botKey}.`, "ok");
+          if (out) {
+            out.innerHTML = `<div class="alert success">Saved <strong>${escapeHtml(res.masked_token)}</strong> for <strong>@${escapeHtml(res.username || botKey)}</strong>${res.env_synced ? " · .env synced" : ""}${pr.note ? `<div class="small" style="margin-top:4px;">${escapeHtml(pr.note)}</div>` : ""}</div>`;
+          }
+          setTimeout(() => {
+            if (state.activeTab === "bots") renderBots();
+          }, 900);
         } catch (err) {
+          if (out) out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
           toast(err.message, "err");
-          waRestartBtn.disabled = false;
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Save & Push Live";
         }
       });
-    }
+    });
+
+    els.tabContent.querySelectorAll("[data-bot-push]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const botKey = btn.dataset.botPush;
+        const out = document.getElementById(`bot-push-${botKey}`);
+        btn.disabled = true;
+        btn.textContent = "Pushing...";
+        try {
+          const res = await api(`/api/admin/bots/${botKey}/push`, { method: "POST" });
+          if (!res.ok) {
+            if (out) out.innerHTML = `<div class="alert error">${escapeHtml(res.error || "Push failed.")}</div>`;
+            toast(res.error || "Push failed.", "err");
+          } else {
+            if (out) {
+              out.innerHTML = `<div class="alert success">Pushed live to <strong>@${escapeHtml(res.username || botKey)}</strong> · Commands: ${res.commands_pushed ? "OK" : "Skipped"}${res.webhook_updated ? " · Webhook: Updated" : ""}<div class="small" style="margin-top:4px;">${escapeHtml(res.note || "")}</div></div>`;
+            }
+            toast(`Pushed live config to @${res.username || botKey}.`, "ok");
+          }
+        } catch (err) {
+          if (out) out.innerHTML = `<div class="alert error">${escapeHtml(err.message)}</div>`;
+          toast(err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Push Commands";
+        }
+      });
+    });
 
     // Broadcast target selector
     const botKeyInput = document.getElementById("bc-bot-key");
@@ -1341,6 +1399,174 @@
     }
   }
 
+  // ==================== DEDICATED WHATSAPP QR TAB ====================
+  async function renderWhatsApp() {
+    const [waStatus, waUsersResp] = await Promise.all([
+      api("/api/admin/whatsapp/status").catch(() => ({ reachable: false, status: "OFFLINE", linked_users: 0, whatsapp_only_users: 0, session: "default" })),
+      api("/api/admin/users?channel=whatsapp&limit=15").catch(() => ({ total: 0, items: [] })),
+    ]);
+
+    const waState = String(waStatus.status || "OFFLINE").toUpperCase();
+    const waConnected = waState === "WORKING";
+    const waNeedsQr = waState === "SCAN_QR_CODE" || waState === "STARTING";
+    const antiban = waStatus.antiban || {
+      per_user_per_minute: 12,
+      global_per_minute: 30,
+      typing_delay_range: "1.5s–3.0s",
+      ignores_groups_broadcasts_calls: true,
+    };
+    const waUsers = waUsersResp.items || [];
+
+    els.tabContent.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Session Status</div>
+          <div class="kpi-value ${waConnected ? "status-ok" : (waNeedsQr ? "status-warn" : "status-err")}">${escapeHtml(waState)}</div>
+          <div class="kpi-sub mono">${escapeHtml(waStatus.session || "default")} (${escapeHtml(waStatus.engine || "NOWEB")})</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Connected Number</div>
+          <div class="kpi-value mono" style="font-size:18px;">${waStatus.me_id ? escapeHtml(waStatus.me_id.split("@")[0]) : "Unpaired"}</div>
+          <div class="kpi-sub">${waConnected ? "Bridge online & ready" : "Scan QR to link device"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">WhatsApp Users</div>
+          <div class="kpi-value">${waStatus.linked_users || 0}</div>
+          <div class="kpi-sub">${waStatus.whatsapp_only_users || 0} WhatsApp-only</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Anti-Ban Guard</div>
+          <div class="kpi-value" style="font-size:18px;">${antiban.per_user_per_minute}/min · ${antiban.global_per_minute}/min</div>
+          <div class="kpi-sub">Typing delay ${escapeHtml(antiban.typing_delay_range)}</div>
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Pair WhatsApp via QR Code</h3>
+              <div class="card-sub">Open WhatsApp on your phone → Linked Devices → Link a Device, then scan below.</div>
+            </div>
+            <span class="${waConnected ? "status-ok" : (waNeedsQr ? "status-warn" : "status-err")} mono small">${escapeHtml(waState)}</span>
+          </div>
+
+          <div style="text-align:center;background:#fff;padding:18px;border-radius:12px;min-height:240px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;">
+            ${waConnected
+              ? `<div style="color:#0f172a;padding:16px;">
+                  <div style="font-size:20px;font-weight:700;margin-bottom:6px;">WhatsApp Connected</div>
+                  <div class="mono" style="font-size:13px;color:#475569;">${escapeHtml(waStatus.me_id ? waStatus.me_id.split("@")[0] : "Active session")}</div>
+                  <div style="font-size:12px;color:#64748b;margin-top:8px;">No QR scan needed. Restart session only if you want to re-pair.</div>
+                </div>`
+              : `<img id="wa-inline-qr-img" class="proof-preview-img" src="/api/admin/whatsapp/qr?ts=${Date.now()}" alt="WhatsApp QR Code" style="max-width:260px;max-height:260px;" />`
+            }
+          </div>
+          <div id="wa-qr-feedback" class="small muted" style="margin-bottom:12px;"></div>
+
+          <div class="row-actions wrap">
+            <button type="button" class="btn primary small-btn" id="wa-qr-refresh-btn">Refresh QR</button>
+            <button type="button" class="btn secondary small-btn" id="wa-auto-refresh-btn">${state.waQrAutoTimer ? "Stop Auto-Refresh" : "Auto-Refresh (10s)"}</button>
+            <button type="button" class="btn ghost small-btn" id="wa-tab-restart-btn">Restart Session</button>
+            <button type="button" class="btn ghost small-btn" id="wa-tab-status-btn">Refresh Status</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Anti-Ban Protection Rules</h3>
+              <div class="card-sub">Built-in safeguards keeping your WhatsApp number natural and low-risk.</div>
+            </div>
+          </div>
+          <div class="kv-list" style="margin-bottom:16px;">
+            <div class="kv-row"><span class="kv-key">Human Typing Delay</span><span class="kv-val mono">${escapeHtml(antiban.typing_delay_range)}</span></div>
+            <div class="kv-row"><span class="kv-key">Per-User Rate Limit</span><span class="kv-val mono">${antiban.per_user_per_minute} replies / min</span></div>
+            <div class="kv-row"><span class="kv-key">Global Outgoing Cap</span><span class="kv-val mono">${antiban.global_per_minute} replies / min</span></div>
+            <div class="kv-row"><span class="kv-key">Ignored Events</span><span class="kv-val mono">fromMe, groups, broadcasts, calls</span></div>
+            <div class="kv-row"><span class="kv-key">Broadcast Jitter</span><span class="kv-val mono">0.5s – 1.5s random pause</span></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:13px;">Recent WhatsApp Users</strong>
+            <button type="button" class="btn ghost small-btn" id="wa-view-all-users-btn">View All in Users</button>
+          </div>
+          <div class="table-wrap" style="margin:0;padding:0;">
+            <table>
+              <thead><tr><th>User</th><th>Phone</th><th>Plan</th><th>Last Active</th></tr></thead>
+              <tbody>
+                ${waUsers.map((u) => `
+                  <tr>
+                    <td>${escapeHtml(u.display_name || "User")} ${u.telegram_user_id ? `<span class="badge-chip">TG+WA</span>` : `<span class="badge-chip accent">WA</span>`}</td>
+                    <td class="mono small">${escapeHtml(u.whatsapp_phone || "—")}</td>
+                    <td class="small">${escapeHtml(u.plan_name || u.plan)}</td>
+                    <td class="muted small nowrap">${escapeHtml(formatDate(u.last_active_at))}</td>
+                  </tr>`).join("") || `<tr><td colspan="4" class="empty-state" style="padding:18px 8px;">No WhatsApp users yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const qrImg = document.getElementById("wa-inline-qr-img");
+    const qrFeedback = document.getElementById("wa-qr-feedback");
+    if (qrImg) {
+      qrImg.addEventListener("error", () => {
+        if (qrFeedback) qrFeedback.innerHTML = `<span class="status-warn">QR unavailable right now. The bridge may still be starting or offline — try Restart Session or wait a few seconds.</span>`;
+      });
+      qrImg.addEventListener("load", () => {
+        if (qrFeedback) qrFeedback.textContent = `QR updated at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.`;
+      });
+    }
+
+    document.getElementById("wa-qr-refresh-btn").addEventListener("click", () => {
+      if (qrImg) {
+        if (qrFeedback) qrFeedback.textContent = "Loading fresh QR...";
+        qrImg.src = `/api/admin/whatsapp/qr?ts=${Date.now()}`;
+      } else {
+        renderWhatsApp();
+      }
+    });
+
+    document.getElementById("wa-auto-refresh-btn").addEventListener("click", (e) => {
+      if (state.waQrAutoTimer) {
+        clearInterval(state.waQrAutoTimer);
+        state.waQrAutoTimer = null;
+        e.currentTarget.textContent = "Auto-Refresh (10s)";
+      } else {
+        state.waQrAutoTimer = setInterval(() => {
+          if (state.activeTab === "whatsapp") renderWhatsApp();
+          else {
+            clearInterval(state.waQrAutoTimer);
+            state.waQrAutoTimer = null;
+          }
+        }, 10000);
+        e.currentTarget.textContent = "Stop Auto-Refresh";
+      }
+    });
+
+    document.getElementById("wa-tab-status-btn").addEventListener("click", () => renderWhatsApp());
+
+    document.getElementById("wa-tab-restart-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/whatsapp/restart", { method: "POST" });
+        toast(res.ok ? "WhatsApp session restarted." : `Restart failed: ${res.error || "bridge offline"}`, res.ok ? "ok" : "err");
+        setTimeout(() => {
+          if (state.activeTab === "whatsapp") renderWhatsApp();
+        }, 1000);
+      } catch (err) {
+        toast(err.message, "err");
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("wa-view-all-users-btn").addEventListener("click", () => {
+      state.userChannel = "whatsapp";
+      switchTab("users");
+    });
+  }
+
   function openBotTestModal(bot) {
     const cfg = bot.config || {};
     openModal(
@@ -1446,6 +1672,7 @@
       q: state.userSearch,
       status_filter: state.userStatus,
       segment: state.userSegment || "all",
+      channel: state.userChannel || "all",
       limit: "100",
     });
     const [d, plansResp] = await Promise.all([
@@ -1455,12 +1682,26 @@
     const planOpts = (plansResp.items && plansResp.items.length)
       ? plansResp.items
       : [{ code: "free", name: "Free" }, { code: "premium", name: "Premium" }, { code: "admin", name: "Admin" }];
+    const allCount = d.all_count != null ? d.all_count : d.total;
+    const tgCount = d.telegram_count != null ? d.telegram_count : 0;
+    const waCount = d.whatsapp_count != null ? d.whatsapp_count : 0;
 
-    const rows = d.items.map((u) => `
+    const rows = d.items.map((u) => {
+      const ch = Array.isArray(u.channels) ? u.channels : [];
+      const hasTg = ch.includes("telegram") || Boolean(u.telegram_user_id);
+      const hasWa = ch.includes("whatsapp") || Boolean(u.whatsapp_phone);
+      const chanBadge = hasTg && hasWa
+        ? `<span class="badge-chip accent">TG+WA</span>`
+        : (hasWa ? `<span class="badge-chip accent">WA</span>` : `<span class="badge-chip">TG</span>`);
+      const handleParts = [];
+      if (hasTg) handleParts.push(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || ""));
+      if (hasWa) handleParts.push(u.whatsapp_phone);
+      if (!handleParts.length) handleParts.push(u.id.slice(0, 8));
+      return `
       <tr>
         <td>
-          <div style="font-weight:600;">${escapeHtml(u.display_name || "User")} ${u.is_vip ? `<span class="badge-chip accent">VIP</span>` : ""}</div>
-          <div class="muted small mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : u.telegram_user_id || u.id.slice(0, 8))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
+          <div style="font-weight:600;">${escapeHtml(u.display_name || "User")} ${chanBadge} ${u.is_vip ? `<span class="badge-chip accent">VIP</span>` : ""}</div>
+          <div class="muted small mono">${escapeHtml(handleParts.filter(Boolean).join(" · "))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
         </td>
         <td><span class="${statusClass(u.status)}">${escapeHtml(u.status)}</span></td>
         <td>
@@ -1496,21 +1737,29 @@
           </div>
         </td>
       </tr>
-    `).join("");
+    `;
+    }).join("");
 
     els.tabContent.innerHTML = `
       <div class="card">
+        <div class="toolbar" style="margin-bottom:10px;">
+          <div class="segmented" role="group" aria-label="Filter users by channel">
+            <button type="button" class="seg-btn ${(state.userChannel || "all") === "all" ? "active" : ""}" data-channel-filter="all">All Users (${allCount})</button>
+            <button type="button" class="seg-btn ${state.userChannel === "telegram" ? "active" : ""}" data-channel-filter="telegram">Telegram (${tgCount})</button>
+            <button type="button" class="seg-btn ${state.userChannel === "whatsapp" ? "active" : ""}" data-channel-filter="whatsapp">WhatsApp (${waCount})</button>
+          </div>
+          <div class="toolbar-group">
+            <span class="muted small mono">${d.total} showing</span>
+            <button class="btn ghost small-btn" type="button" id="view-plans-btn">Plan Limits</button>
+            <a class="btn ghost small-btn" href="/api/admin/users/export-csv" download="luvora-users.csv">Export CSV</a>
+          </div>
+        </div>
         <div class="toolbar" style="margin-bottom:14px;">
           <div class="toolbar-group">
-            <input id="user-search-input" class="search-input" type="search" placeholder="Search name, @username..." value="${escapeHtml(state.userSearch)}" />
+            <input id="user-search-input" class="search-input" type="search" placeholder="Search name, @username, phone..." value="${escapeHtml(state.userSearch)}" />
             <div class="segmented" role="group" aria-label="Filter users by segment">
               ${[["all", "All"], ["free", "Free"], ["vip", "VIP"], ["expired", "Expired"], ["banned", "Banned"]].map(([val, lbl]) => `<button type="button" class="seg-btn ${(state.userSegment || "all") === val ? "active" : ""}" data-segment-filter="${val}">${lbl}</button>`).join("")}
             </div>
-          </div>
-          <div class="toolbar-group">
-            <span class="muted small mono">${d.total} user(s)</span>
-            <button class="btn ghost small-btn" type="button" id="view-plans-btn">Plan Limits</button>
-            <a class="btn ghost small-btn" href="/api/admin/users/export-csv" download="luvora-users.csv">Export CSV</a>
           </div>
         </div>
         <div class="table-wrap">
@@ -1529,7 +1778,7 @@
                 <th>Actions</th>
               </tr>
             </thead>
-            <tbody>${rows || `<tr><td colspan="10" class="empty-state">No Telegram users match this filter yet.</td></tr>`}</tbody>
+            <tbody>${rows || `<tr><td colspan="10" class="empty-state">No ${state.userChannel === "whatsapp" ? "WhatsApp" : (state.userChannel === "telegram" ? "Telegram" : "")} users match this filter yet.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -1542,6 +1791,12 @@
       state.userSearch = e.target.value;
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => renderUsers(), 280);
+    });
+    els.tabContent.querySelectorAll("[data-channel-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.userChannel = btn.dataset.channelFilter || "all";
+        renderUsers();
+      });
     });
     els.tabContent.querySelectorAll("[data-segment-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1565,6 +1820,7 @@
             </div>
             <div class="kv-list">
               <div class="kv-row"><span class="kv-key">Telegram</span><span class="kv-val mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || "—"))}</span></div>
+              <div class="kv-row"><span class="kv-key">WhatsApp</span><span class="kv-val mono">${escapeHtml(u.whatsapp_phone || "—")}</span></div>
               <div class="kv-row"><span class="kv-key">Plan Expiry</span><span class="kv-val mono">${u.subscription_expires_at ? escapeHtml(formatDate(u.subscription_expires_at)) : "No expiry / Free"}</span></div>
               <div class="kv-row"><span class="kv-key">Credits</span><span class="kv-val mono">${u.credit_balance}</span></div>
             </div>

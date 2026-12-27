@@ -20,7 +20,13 @@ from app.admin.auth import (
     get_current_admin_session,
     verify_csrf,
 )
-from app.config import get_settings
+from app.config import (
+    get_settings,
+    is_valid_telegram_token,
+    mask_telegram_token,
+    set_bot_token_override,
+    sync_bot_env_file,
+)
 from app.database import check_database_health, get_db
 from app.models.admin import AdminSession, AdminUser, AuditLog, SystemSetting
 from app.models.billing import CreditTransaction, Plan, Subscription, UsageRecord
@@ -369,6 +375,7 @@ def list_users(
     q: str = Query(default="", max_length=100),
     status_filter: str = Query(default="all"),
     segment: str = Query(default="all"),
+    channel: str = Query(default="all"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
@@ -380,17 +387,25 @@ def list_users(
     seg = (segment or "all").strip().lower()
     if seg == "banned":
         stmt = stmt.where(User.status.in_(["blocked", "suspended"]))
+    chan = (channel or "all").strip().lower()
+    if chan not in {"all", "telegram", "whatsapp"}:
+        chan = "all"
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.outerjoin(TelegramAccount, TelegramAccount.user_id == User.id).where(
             (User.display_name.ilike(like))
             | (User.preferred_nickname.ilike(like))
+            | (User.whatsapp_phone.ilike(like))
             | (TelegramAccount.username.ilike(like))
         )
 
     all_matching = list(db.scalars(stmt).all())
     today = date.today()
     items: list[dict[str, Any]] = []
+    all_count = 0
+    telegram_count = 0
+    whatsapp_count = 0
+
     for u in all_matching:
         plan, sub = get_active_plan_for_user(db, u.id)
         is_vip = plan.code not in {"free", "admin"} and sub is not None
@@ -410,6 +425,25 @@ def list_users(
         if seg == "expired" and not has_expired:
             continue
 
+        has_tg = u.telegram_account is not None
+        has_wa = bool(u.whatsapp_phone)
+        all_count += 1
+        if has_tg:
+            telegram_count += 1
+        if has_wa:
+            whatsapp_count += 1
+
+        if chan == "telegram" and not has_tg:
+            continue
+        if chan == "whatsapp" and not has_wa:
+            continue
+
+        channels: list[str] = []
+        if has_tg:
+            channels.append("telegram")
+        if has_wa:
+            channels.append("whatsapp")
+
         usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == u.id, UsageRecord.usage_date == today))
         char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
         bonus_msgs = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
@@ -419,6 +453,8 @@ def list_users(
                 "display_name": u.display_name,
                 "telegram_username": u.telegram_account.username if u.telegram_account else None,
                 "telegram_user_id": u.telegram_account.telegram_user_id if u.telegram_account else None,
+                "whatsapp_phone": u.whatsapp_phone or None,
+                "channels": channels,
                 "status": u.status,
                 "plan": plan.code,
                 "plan_name": plan.name,
@@ -440,7 +476,14 @@ def list_users(
             }
         )
     total = len(items)
-    return {"total": total, "items": items[offset : offset + limit]}
+    return {
+        "total": total,
+        "all_count": all_count,
+        "telegram_count": telegram_count,
+        "whatsapp_count": whatsapp_count,
+        "channel": chan,
+        "items": items[offset : offset + limit],
+    }
 
 
 @router.post("/users/{user_id}/grant-plan")
@@ -2209,6 +2252,7 @@ async def admin_list_bots(
         char_slug = str(cfg.get("default_character_slug") or spec["default_character_slug"]).lower()
         bot_char = db.scalar(select(Character).where(Character.slug == char_slug))
         avatar_url = (bot_char.avatar_url if bot_char and bot_char.avatar_url and not bot_char.avatar_url.endswith(".svg") else f"/static/avatars/{key}.jpg")
+        tok = settings.bot_token_for(key)
         bots.append(
             {
                 "bot_key": key,
@@ -2218,7 +2262,9 @@ async def admin_list_bots(
                 "character_id": bot_char.id if bot_char else "",
                 "avatar_url": avatar_url,
                 "short_description": spec["short_description"],
-                "token_configured": bool(settings.bot_token_for(key)),
+                "token_configured": bool(tok),
+                "masked_token": mask_telegram_token(tok),
+                "token_source": settings.bot_token_source_for(key),
                 "configured_username": settings.bot_username_for(key),
                 "mode": settings.effective_telegram_mode,
                 "webhook_path": settings.webhook_path_for(key),
@@ -2233,13 +2279,16 @@ async def admin_list_bots(
     sup_spec = BOT_SPECS["support"]
     sup_cfg = get_bot_runtime_config(db, "support")
     sup_stats = get_bot_stats(db, "support")
+    sup_tok = settings.bot_token_for("support")
     support_bot = {
         "bot_key": "support",
         "display_name": sup_spec["display_name"],
         "gender": sup_spec["gender"],
         "peer_name": sup_spec["peer_name"],
         "short_description": sup_spec["short_description"],
-        "token_configured": bool(settings.bot_token_for("support")),
+        "token_configured": bool(sup_tok),
+        "masked_token": mask_telegram_token(sup_tok),
+        "token_source": settings.bot_token_source_for("support"),
         "configured_username": settings.bot_username_for("support"),
         "mode": settings.effective_telegram_mode,
         "webhook_path": settings.webhook_path_for("support"),
@@ -2252,7 +2301,7 @@ async def admin_list_bots(
 
     return {
         "telegram_mode": settings.effective_telegram_mode,
-        "legacy_bot_configured": bool(settings.telegram_bot_token.strip()),
+        "legacy_bot_configured": bool(settings.bot_token_for("default")),
         "available_models": [m for m in model_options if m],
         "bots": bots,
         "support_bot": support_bot,
@@ -2315,6 +2364,301 @@ async def admin_update_bot_config(
     )
     db.commit()
     return {"bot_key": key, "config": saved}
+
+
+async def _push_bot_live_state(app_state: Any, bot_key: str) -> dict[str, Any]:
+    """Validate active token via getMe, rebuild app.state.telegram_apps[bot_key], and push commands/webhook."""
+    import httpx
+    from app.security.sanitize import redact_secrets
+    from app.telegram.bot import build_telegram_application, register_bot_commands
+
+    settings = get_settings()
+    key = normalize_bot_key(bot_key)
+    token = settings.bot_token_for(key)
+    spec = BOT_SPECS.get(key, BOT_SPECS["default"])
+    if not token:
+        return {
+            "ok": False,
+            "bot_key": key,
+            "commands_pushed": False,
+            "webhook_updated": False,
+            "running_in_app": False,
+            "error": f"No token configured for {spec['display_name']}.",
+        }
+
+    username = settings.bot_username_for(key)
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            me_resp = await client.get(f"https://api.telegram.org/bot{token}/getMe")
+        me_json = me_resp.json() if me_resp.headers.get("content-type", "").startswith("application/json") else {}
+        if not me_json.get("ok"):
+            return {
+                "ok": False,
+                "bot_key": key,
+                "commands_pushed": False,
+                "webhook_updated": False,
+                "running_in_app": False,
+                "error": redact_secrets(str(me_json.get("description") or "Telegram rejected token"))[:140],
+            }
+        me_res = me_json.get("result") or {}
+        username = str(me_res.get("username") or username).strip().lstrip("@")
+        if username:
+            set_bot_token_override(key, token, username)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "bot_key": key,
+            "commands_pushed": False,
+            "webhook_updated": False,
+            "running_in_app": False,
+            "error": f"Telegram API unreachable: {type(exc).__name__}",
+        }
+
+    commands_pushed = False
+    webhook_updated = False
+    webhook_url = settings.webhook_full_url_for(key)
+    running_in_app = False
+    err_detail = ""
+
+    tg_apps = getattr(app_state, "telegram_apps", None)
+    if tg_apps is None:
+        tg_apps = {}
+        try:
+            app_state.telegram_apps = tg_apps
+        except Exception:
+            pass
+
+    new_app = build_telegram_application(key)
+    if new_app is not None:
+        try:
+            await new_app.initialize()
+            await new_app.start()
+            old_app = tg_apps.get(key)
+            tg_apps[key] = new_app
+            running_in_app = True
+            if old_app is not None and old_app is not new_app:
+                try:
+                    await old_app.stop()
+                    await old_app.shutdown()
+                except Exception:
+                    pass
+            try:
+                await register_bot_commands(new_app, bot_key=key)
+                commands_pushed = True
+            except Exception as exc:
+                err_detail = redact_secrets(str(exc))[:140]
+            secret_tok = settings.webhook_secret_for(key)
+            if settings.effective_telegram_mode == "webhook" and secret_tok and webhook_url:
+                try:
+                    await new_app.bot.set_webhook(
+                        url=webhook_url,
+                        secret_token=secret_tok,
+                        drop_pending_updates=False,
+                    )
+                    webhook_updated = True
+                except Exception as exc:
+                    err_detail = redact_secrets(str(exc))[:140]
+        except Exception as exc:
+            err_detail = redact_secrets(str(exc))[:140]
+
+    mode = settings.effective_telegram_mode
+    note = (
+        "Commands, profile & webhook pushed live to Telegram."
+        if mode == "webhook" and webhook_updated
+        else (
+            "Commands & profile pushed live to Telegram. Restart luvora-bot-polling service if you replaced a polling token."
+            if mode == "polling"
+            else "Token verified and bot state refreshed."
+        )
+    )
+    return {
+        "ok": True,
+        "bot_key": key,
+        "display_name": spec["display_name"],
+        "username": username,
+        "masked_token": mask_telegram_token(token),
+        "token_source": settings.bot_token_source_for(key),
+        "mode": mode,
+        "commands_pushed": commands_pushed,
+        "webhook_updated": webhook_updated,
+        "webhook_url": webhook_url if webhook_updated else "",
+        "running_in_app": running_in_app,
+        "error": err_detail,
+        "note": note,
+    }
+
+
+@router.put("/bots/{bot_key}/token")
+async def admin_update_bot_token(
+    bot_key: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Validate, securely save (DB + .env), and optionally push a Telegram bot token live."""
+    import httpx
+    from app.security.sanitize import redact_secrets
+
+    admin, session = auth
+    verify_csrf(request, session)
+    key = bot_key.strip().lower()
+    if key not in ALL_BOT_KEYS:
+        raise HTTPException(status_code=404, detail="Unknown bot key.")
+
+    body = await request.json()
+    raw_token = str(body.get("token") or "").strip()
+    clear = bool(body.get("clear", False))
+    push_live = bool(body.get("push", True))
+
+    setting = db.get(SystemSetting, "telegram_tokens")
+    try:
+        stored: dict[str, Any] = json.loads(setting.value_json) if setting and setting.value_json else {}
+    except (TypeError, ValueError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+
+    if clear:
+        stored.pop(key, None)
+        if not setting:
+            setting = SystemSetting(
+                key="telegram_tokens",
+                category="telegram",
+                description="Admin-managed Telegram bot token overrides",
+            )
+            db.add(setting)
+        setting.value_json = json.dumps(stored)
+        set_bot_token_override(key, "", "")
+        write_audit_log(
+            db,
+            action="bot.token_override_cleared",
+            actor_id=admin.id,
+            target_type="telegram_bot",
+            target_id=key,
+            details={"cleared": True},
+            ip_address=request.client.host if request.client else "",
+        )
+        db.commit()
+        s = get_settings()
+        fallback_tok = s.bot_token_for(key)
+        return {
+            "ok": True,
+            "bot_key": key,
+            "cleared": True,
+            "masked_token": mask_telegram_token(fallback_tok),
+            "token_source": s.bot_token_source_for(key),
+            "token_configured": bool(fallback_tok),
+            "env_synced": False,
+        }
+
+    if not is_valid_telegram_token(raw_token):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Telegram bot token format. Expected <bot_id>:<secret> from @BotFather.",
+        )
+
+    # Verify token live with Telegram getMe before saving
+    username = ""
+    first_name = ""
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            me_resp = await client.get(f"https://api.telegram.org/bot{raw_token}/getMe")
+        me_json = me_resp.json() if me_resp.headers.get("content-type", "").startswith("application/json") else {}
+        if not me_json.get("ok"):
+            detail = redact_secrets(str(me_json.get("description") or "Telegram rejected this token."))[:140]
+            raise HTTPException(status_code=400, detail=f"Telegram verification failed: {detail}")
+        me_res = me_json.get("result") or {}
+        username = str(me_res.get("username") or "").strip().lstrip("@")
+        first_name = str(me_res.get("first_name") or "").strip()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach Telegram API to verify token ({type(exc).__name__}).",
+        ) from exc
+
+    stored[key] = {
+        "token": raw_token,
+        "username": username,
+        "first_name": first_name,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if not setting:
+        setting = SystemSetting(
+            key="telegram_tokens",
+            category="telegram",
+            description="Admin-managed Telegram bot token overrides",
+        )
+        db.add(setting)
+    setting.value_json = json.dumps(stored)
+
+    set_bot_token_override(key, raw_token, username)
+    env_synced = sync_bot_env_file(key, raw_token, username)
+    masked = mask_telegram_token(raw_token)
+
+    write_audit_log(
+        db,
+        action="bot.token_updated",
+        actor_id=admin.id,
+        target_type="telegram_bot",
+        target_id=key,
+        details={
+            "masked_token": masked,
+            "username": username,
+            "env_synced": env_synced,
+            "push_live": push_live,
+        },
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+
+    push_result = await _push_bot_live_state(request.app.state, key) if push_live else None
+    return {
+        "ok": True,
+        "bot_key": key,
+        "username": username,
+        "first_name": first_name,
+        "masked_token": masked,
+        "token_source": "db",
+        "token_configured": True,
+        "env_synced": env_synced,
+        "push_result": push_result,
+    }
+
+
+@router.post("/bots/{bot_key}/push")
+async def admin_push_bot_live(
+    bot_key: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Push commands, profile description, webhook (if webhook mode), and live bot instance for a single bot."""
+    admin, session = auth
+    verify_csrf(request, session)
+    key = bot_key.strip().lower()
+    if key not in ALL_BOT_KEYS:
+        raise HTTPException(status_code=404, detail="Unknown bot key.")
+
+    res = await _push_bot_live_state(request.app.state, key)
+    write_audit_log(
+        db,
+        action="bot.pushed_live",
+        actor_id=admin.id,
+        target_type="telegram_bot",
+        target_id=key,
+        details={
+            "ok": bool(res.get("ok")),
+            "username": res.get("username", ""),
+            "commands_pushed": bool(res.get("commands_pushed")),
+            "webhook_updated": bool(res.get("webhook_updated")),
+            "mode": res.get("mode", ""),
+        },
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return res
 
 
 @router.patch("/users/{user_id}/preferences")
@@ -3491,9 +3835,30 @@ async def admin_whatsapp_status(
     """Return live WAHA session state and count of linked WhatsApp users."""
     from app.services.whatsapp_service import waha_get_session_status
 
+    settings = get_settings()
     status_info = await waha_get_session_status()
     wa_users = db.scalar(select(func.count(User.id)).where(User.whatsapp_phone.is_not(None))) or 0
-    return {**status_info, "linked_users": int(wa_users)}
+    tg_linked_ids = select(TelegramAccount.user_id)
+    wa_only_users = (
+        db.scalar(
+            select(func.count(User.id)).where(
+                User.whatsapp_phone.is_not(None),
+                User.id.not_in(tg_linked_ids),
+            )
+        )
+        or 0
+    )
+    return {
+        **status_info,
+        "linked_users": int(wa_users),
+        "whatsapp_only_users": int(wa_only_users),
+        "antiban": {
+            "per_user_per_minute": int(settings.waha_rate_limit_per_user_per_minute),
+            "global_per_minute": int(settings.waha_global_rate_limit_per_minute),
+            "typing_delay_range": "1.5s–3.0s",
+            "ignores_groups_broadcasts_calls": True,
+        },
+    }
 
 
 @router.get("/whatsapp/qr")

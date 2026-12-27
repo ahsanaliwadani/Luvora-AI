@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI):
     from app.services.training_service import seed_builtin_training_packs
 
     # Initialize schema, idempotent defaults & restore persisted AI runtime locks
+    from app.config import load_telegram_tokens_from_db
     init_db()
     with session_scope() as db:
         seed_default_plans(db)
@@ -60,6 +61,7 @@ async def lifespan(app: FastAPI):
         ensure_initial_admin(db)
         ai_engine.load_runtime_settings_from_db(db)
         cloud_ai_router.load_from_db(db)
+        load_telegram_tokens_from_db(db)
 
     bg_tasks: list[asyncio.Task] = []
 

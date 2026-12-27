@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import secrets
 from functools import lru_cache
 from pathlib import Path
@@ -9,6 +11,146 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_TG_TOKEN_RE = re.compile(r"^\d{6,12}:[A-Za-z0-9_-]{30,80}$")
+_SAFE_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,64}$")
+_BOT_ENV_KEYS: dict[str, tuple[str, str]] = {
+    "alina": ("ALINA_BOT_TOKEN", "ALINA_BOT_USERNAME"),
+    "ryan": ("RYAN_BOT_TOKEN", "RYAN_BOT_USERNAME"),
+    "support": ("SUPPORT_BOT_TOKEN", "SUPPORT_BOT_USERNAME"),
+    "default": ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_USERNAME"),
+}
+_DB_BOT_TOKEN_OVERRIDES: dict[str, str] = {}
+_DB_BOT_USERNAME_OVERRIDES: dict[str, str] = {}
+
+
+def is_valid_telegram_token(token: str) -> bool:
+    return bool(_TG_TOKEN_RE.match((token or "").strip()))
+
+
+def mask_telegram_token(token: str) -> str:
+    raw = (token or "").strip()
+    if not raw:
+        return ""
+    if ":" not in raw:
+        return "****"
+    bot_id, secret_part = raw.split(":", 1)
+    suffix = secret_part[-4:] if len(secret_part) >= 4 else "****"
+    return f"{bot_id}:****{suffix}"
+
+
+def set_bot_token_override(bot_key: str, token: str, username: str = "") -> None:
+    key = (bot_key or "").strip().lower()
+    if key not in _BOT_ENV_KEYS:
+        return
+    clean_tok = (token or "").strip()
+    clean_un = (username or "").strip().lstrip("@")
+    if clean_tok:
+        _DB_BOT_TOKEN_OVERRIDES[key] = clean_tok
+    else:
+        _DB_BOT_TOKEN_OVERRIDES.pop(key, None)
+    if clean_un:
+        _DB_BOT_USERNAME_OVERRIDES[key] = clean_un
+    else:
+        _DB_BOT_USERNAME_OVERRIDES.pop(key, None)
+
+
+def clear_bot_token_overrides() -> None:
+    _DB_BOT_TOKEN_OVERRIDES.clear()
+    _DB_BOT_USERNAME_OVERRIDES.clear()
+
+
+def load_telegram_tokens_from_db(db) -> int:
+    """Load admin-saved Telegram bot tokens from SystemSetting('telegram_tokens') into runtime overrides."""
+    from app.models.admin import SystemSetting
+
+    try:
+        row = db.get(SystemSetting, "telegram_tokens")
+    except Exception:
+        return 0
+    if not row or not row.value_json:
+        return 0
+    try:
+        data = json.loads(row.value_json)
+    except (TypeError, ValueError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    loaded = 0
+    for key, entry in data.items():
+        k = str(key).strip().lower()
+        if k not in _BOT_ENV_KEYS or not isinstance(entry, dict):
+            continue
+        tok = str(entry.get("token") or "").strip()
+        uname = str(entry.get("username") or "").strip().lstrip("@")
+        if is_valid_telegram_token(tok):
+            _DB_BOT_TOKEN_OVERRIDES[k] = tok
+            if uname and _SAFE_USERNAME_RE.match(uname):
+                _DB_BOT_USERNAME_OVERRIDES[k] = uname
+            loaded += 1
+    return loaded
+
+
+def sync_bot_env_file(bot_key: str, token: str, username: str = "", env_path: Path | None = None) -> bool:
+    """Safely update allowlisted TELEGRAM token/username keys in .env if it exists."""
+    key = (bot_key or "").strip().lower()
+    if key not in _BOT_ENV_KEYS:
+        return False
+    tok_env, un_env = _BOT_ENV_KEYS[key]
+    clean_tok = (token or "").strip()
+    clean_un = (username or "").strip().lstrip("@")
+    if clean_tok and not is_valid_telegram_token(clean_tok):
+        return False
+    if clean_un and not _SAFE_USERNAME_RE.match(clean_un):
+        clean_un = ""
+
+    target = env_path or Path(".env")
+    if not target.exists() or not target.is_file():
+        return False
+
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+
+    updates = {tok_env: clean_tok}
+    if clean_un:
+        updates[un_env] = clean_un
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        replaced = False
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k_name = stripped.split("=", 1)[0].strip()
+            if k_name in updates:
+                new_lines.append(f"{k_name}={updates[k_name]}")
+                seen.add(k_name)
+                replaced = True
+        if not replaced:
+            new_lines.append(line)
+
+    for k_name, val in updates.items():
+        if k_name not in seen:
+            new_lines.append(f"{k_name}={val}")
+
+    tmp = target.with_suffix(".env.tmp")
+    try:
+        tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        tmp.replace(target)
+        return True
+    except OSError:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        return False
 
 
 class Settings(BaseSettings):
@@ -152,7 +294,7 @@ class Settings(BaseSettings):
                 continue
         return out
 
-    def bot_token_for(self, bot_key: str) -> str:
+    def _env_bot_token_for(self, bot_key: str) -> str:
         key = (bot_key or "").strip().lower()
         if key == "alina":
             return self.alina_bot_token.strip()
@@ -162,8 +304,24 @@ class Settings(BaseSettings):
             return self.support_bot_token.strip()
         return self.telegram_bot_token.strip()
 
+    def bot_token_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key in _DB_BOT_TOKEN_OVERRIDES and _DB_BOT_TOKEN_OVERRIDES[key]:
+            return _DB_BOT_TOKEN_OVERRIDES[key]
+        return self._env_bot_token_for(key)
+
+    def bot_token_source_for(self, bot_key: str) -> str:
+        key = (bot_key or "").strip().lower()
+        if key in _DB_BOT_TOKEN_OVERRIDES and _DB_BOT_TOKEN_OVERRIDES[key]:
+            return "db"
+        if self._env_bot_token_for(key):
+            return "env"
+        return "none"
+
     def bot_username_for(self, bot_key: str) -> str:
         key = (bot_key or "").strip().lower()
+        if key in _DB_BOT_USERNAME_OVERRIDES and _DB_BOT_USERNAME_OVERRIDES[key]:
+            return _DB_BOT_USERNAME_OVERRIDES[key]
         if key == "alina":
             return self.alina_bot_username.strip().lstrip("@")
         if key == "ryan":
@@ -201,23 +359,23 @@ class Settings(BaseSettings):
 
     def configured_bot_keys(self) -> list[str]:
         keys: list[str] = []
-        if self.alina_bot_token.strip():
+        if self.bot_token_for("alina"):
             keys.append("alina")
-        if self.ryan_bot_token.strip():
+        if self.bot_token_for("ryan"):
             keys.append("ryan")
-        if self.support_bot_token.strip():
+        if self.bot_token_for("support"):
             keys.append("support")
-        if not keys and self.telegram_bot_token.strip():
+        if not keys and self.bot_token_for("default"):
             keys.append("default")
         return keys
 
     @property
     def any_telegram_configured(self) -> bool:
         return bool(
-            self.alina_bot_token.strip()
-            or self.ryan_bot_token.strip()
-            or self.support_bot_token.strip()
-            or self.telegram_bot_token.strip()
+            self.bot_token_for("alina")
+            or self.bot_token_for("ryan")
+            or self.bot_token_for("support")
+            or self.bot_token_for("default")
         )
 
     @property

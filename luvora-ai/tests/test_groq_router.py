@@ -742,3 +742,137 @@ def test_whatsapp_antiban_typing_rate_and_event_guards(db, monkeypatch):
     assert ws._wa_rate_allowed("923009999999@c.us", 12, 30) is False
 
 
+def test_admin_users_channel_separation_and_search(client, db):
+    """GET /api/admin/users separates Telegram vs WhatsApp users with accurate counts and phone search."""
+    from app.services.whatsapp_service import get_or_register_whatsapp_user
+
+    csrf = _bootstrap_admin(client)
+
+    tg_user, _ = get_or_register_telegram_user(
+        db, telegram_user_id=770011, chat_id=770011, first_name="Hamza", username="hamza_tg", bot_key="alina"
+    )
+    wa_user, _ = get_or_register_whatsapp_user(db, whatsapp_phone="923004445556@c.us", push_name="Ayesha WA")
+    # Also create a linked TG+WA user
+    both_user, _ = get_or_register_telegram_user(
+        db, telegram_user_id=770022, chat_id=770022, first_name="Zainab Both", username="zainab_both", bot_key="ryan"
+    )
+    both_user.whatsapp_phone = "923112223334@c.us"
+    db.commit()
+
+    r_all = client.get("/api/admin/users?channel=all", headers=csrf)
+    assert r_all.status_code == 200
+    d_all = r_all.json()
+    assert d_all["telegram_count"] == 2
+    assert d_all["whatsapp_count"] == 2
+    assert d_all["all_count"] == 3
+
+    r_tg = client.get("/api/admin/users?channel=telegram", headers=csrf)
+    assert r_tg.status_code == 200
+    tg_ids = {u["id"] for u in r_tg.json()["items"]}
+    assert tg_user.id in tg_ids and both_user.id in tg_ids
+    assert wa_user.id not in tg_ids
+
+    r_wa = client.get("/api/admin/users?channel=whatsapp", headers=csrf)
+    assert r_wa.status_code == 200
+    wa_ids = {u["id"] for u in r_wa.json()["items"]}
+    assert wa_user.id in wa_ids and both_user.id in wa_ids
+    assert tg_user.id not in wa_ids
+
+    r_search = client.get("/api/admin/users?q=923004445556", headers=csrf)
+    assert r_search.status_code == 200
+    assert len(r_search.json()["items"]) == 1
+    assert r_search.json()["items"][0]["id"] == wa_user.id
+    assert r_search.json()["items"][0]["channels"] == ["whatsapp"]
+
+    # Dedicated WhatsApp status endpoint includes anti-ban summary and WA-only user count
+    st = client.get("/api/admin/whatsapp/status", headers=csrf)
+    assert st.status_code == 200
+    assert st.json()["whatsapp_only_users"] == 1
+    assert st.json()["antiban"]["per_user_per_minute"] == 12
+    assert st.json()["antiban"]["global_per_minute"] == 30
+
+
+def test_admin_telegram_token_save_mask_and_push_live(client, db, monkeypatch):
+    """Admin can update & push Alina/Ryan/Support bot tokens without ever leaking raw tokens."""
+    from app.config import clear_bot_token_overrides
+    from app.models.admin import AuditLog
+    import app.telegram.bot as tg_bot_mod
+
+    fake_token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+    pushed_keys: list[str] = []
+
+    async def fake_get(self, url, *args, **kwargs):
+        assert "api.telegram.org/bot" in str(url) and "/getMe" in str(url)
+        return httpx.Response(
+            200,
+            json={"ok": True, "result": {"username": "AlinaLiveTestBot", "first_name": "Alina"}},
+            request=httpx.Request("GET", str(url)),
+        )
+
+    class _FakeBotApp:
+        def __init__(self, key):
+            self.key = key
+            self.bot = self
+
+        async def initialize(self):
+            return None
+
+        async def start(self):
+            return None
+
+        async def stop(self):
+            return None
+
+        async def shutdown(self):
+            return None
+
+    async def fake_register(app_obj, bot_key=None):
+        pushed_keys.append(str(bot_key))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(tg_bot_mod, "build_telegram_application", lambda k: _FakeBotApp(k))
+    monkeypatch.setattr(tg_bot_mod, "register_bot_commands", fake_register)
+
+    try:
+        csrf = _bootstrap_admin(client)
+
+        # Reject malformed token
+        bad = client.put("/api/admin/bots/alina/token", json={"token": "not-a-token"}, headers=csrf)
+        assert bad.status_code == 400
+
+        # Valid token saves, verifies via getMe, masks, and pushes commands live
+        ok = client.put(
+            "/api/admin/bots/alina/token",
+            json={"token": fake_token, "push": True},
+            headers=csrf,
+        )
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["ok"] is True
+        assert body["username"] == "AlinaLiveTestBot"
+        assert body["token_source"] == "db"
+        assert body["masked_token"] == "123456789:****Dsaw"
+        assert fake_token not in json.dumps(body)
+        assert pushed_keys == ["alina"]
+
+        # GET /api/admin/bots returns masked token only
+        bots_resp = client.get("/api/admin/bots", headers=csrf)
+        assert bots_resp.status_code == 200
+        assert fake_token not in bots_resp.text
+        alina_row = next(b for b in bots_resp.json()["bots"] if b["bot_key"] == "alina")
+        assert alina_row["masked_token"] == "123456789:****Dsaw"
+        assert alina_row["token_source"] == "db"
+
+        # Audit log never contains raw token
+        audits = db.query(AuditLog).filter(AuditLog.action == "bot.token_updated").all()
+        assert len(audits) == 1
+        assert fake_token not in (audits[0].details_json or "")
+
+        # Separate push endpoint works cleanly
+        push_resp = client.post("/api/admin/bots/alina/push", headers=csrf)
+        assert push_resp.status_code == 200
+        assert push_resp.json()["commands_pushed"] is True
+        assert fake_token not in push_resp.text
+        assert pushed_keys == ["alina", "alina"]
+    finally:
+        clear_bot_token_overrides()

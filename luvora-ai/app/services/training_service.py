@@ -498,12 +498,12 @@ def retrieve_training_context(
             elif clean_q in low_content:
                 score += 4.5
 
-        # Exact bot specificity boost over generic "all" docs
-        if doc.bot_key == target_bot and target_bot != "all":
+        # Exact bot specificity boost only when content actually matched
+        if score > 0 and doc.bot_key == target_bot and target_bot != "all":
             score += 1.2
 
-        # Style docs apply softly even without keyword hits
-        if score == 0 and doc.category == "style":
+        # Custom (non-builtin) style docs apply softly even without keyword hits
+        if score == 0 and doc.category == "style" and doc.filename not in _BUILTIN_FILENAMES:
             score += 0.8 + (doc.priority * 0.1)
         elif score > 0:
             score += doc.priority * 0.35

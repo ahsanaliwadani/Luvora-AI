@@ -215,6 +215,7 @@ async def process_webhook_update(app: Application, payload: dict) -> None:
 
 
 async def _run_polling_async(only_keys: list[str] | None = None) -> None:
+    from app.config import load_telegram_tokens_from_db
     from app.database import init_db, session_scope
     from app.services.ai_engine import ai_engine
     from app.services.cloud_ai_router import cloud_ai_router
@@ -223,6 +224,8 @@ async def _run_polling_async(only_keys: list[str] | None = None) -> None:
     with session_scope() as db:
         ai_engine.load_runtime_settings_from_db(db)
         cloud_ai_router.load_from_db(db)
+        tokens_loaded = load_telegram_tokens_from_db(db)
+    logger.info("Telegram polling worker loaded %d DB token override(s).", tokens_loaded)
     logger.info(
         "Telegram polling worker AI config loaded (mode=%s, keys=%d, tier1=%s, tier2=%s)",
         cloud_ai_router.mode,
