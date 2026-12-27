@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
 import random
@@ -11,6 +12,7 @@ import secrets
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -169,6 +171,44 @@ async def waha_send_text(chat_id: str, text: str) -> bool:
         return True
     except Exception as exc:
         logger.warning("WAHA sendText failed for %s: %s", chat_id[-12:], redact_secrets(str(exc)))
+        return False
+
+
+async def waha_send_image(chat_id: str, image_path: Path, caption: str = "") -> bool:
+    settings = get_settings()
+    if not settings.waha_base_url or not image_path.is_file():
+        return False
+    ext = image_path.suffix.lower()
+    mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    try:
+        raw_bytes = image_path.read_bytes()
+        if not raw_bytes or len(raw_bytes) > 6 * 1024 * 1024:
+            return False
+        payload = {
+            "session": settings.waha_session or "default",
+            "chatId": chat_id,
+            "imageBase64": base64.b64encode(raw_bytes).decode("ascii"),
+            "mimetype": mime,
+            "caption": (caption or "")[:1000],
+        }
+        client = _get_waha_client()
+        resp = await client.post(
+            f"{settings.waha_base_url}/api/sendImage",
+            headers=_waha_headers(),
+            json=payload,
+            timeout=20.0,
+        )
+        if resp.status_code not in {200, 201}:
+            logger.warning(
+                "WAHA sendImage rejected HTTP %s for %s: %s",
+                resp.status_code,
+                chat_id[-12:],
+                redact_secrets((resp.text or "")[:200]),
+            )
+            return False
+        return True
+    except Exception as exc:
+        logger.warning("WAHA sendImage failed for %s: %s", chat_id[-12:], redact_secrets(str(exc)))
         return False
 
 
@@ -625,6 +665,60 @@ async def handle_whatsapp_incoming(
         db.commit()
         return {"ok": ok_link, "action": "account_link", "reply": await _reply(link_msg)}
 
+    # 7b) 18+ Age Verification & Mature Romance vibe (strictly non-explicit)
+    if low in {"ageverify", "/ageverify"} or low.startswith("ageverify ") or low.startswith("/ageverify "):
+        from app.services.age_verification import get_age_verification_status, verify_user_dob
+
+        parts = raw_text.split(None, 1)
+        if len(parts) < 2:
+            st = get_age_verification_status(db, user.id)
+            if st["verified"]:
+                msg = f"✅ Already 18+ verified! Send `/vibe mature` anytime (bold & flirty, non-explicit)."
+            elif st["under_18_blocked"]:
+                msg = "🔒 18+ Mature Romance mode is restricted on this account (marked under 18)."
+            else:
+                msg = (
+                    "🔞 *18+ Age Verification*\n"
+                    "Send your Date of Birth like:\n"
+                    "`/ageverify 15-08-2002`\n\n"
+                    "_Mature Romance is bold & flirty — strictly non-explicit (no nudity/NSFW)._"
+                )
+            return {"ok": True, "action": "age_verify_prompt", "reply": await _reply(msg)}
+        res = verify_user_dob(db, user.id, parts[1].strip(), source="whatsapp_dob")
+        db.commit()
+        prefix = "✅ " if res.get("verified") else "🔒 "
+        return {"ok": bool(res.get("ok")), "action": "age_verify", "reply": await _reply(prefix + str(res.get("message") or ""))}
+
+    if low.startswith("vibe ") or low.startswith("/vibe "):
+        from app.services.age_verification import get_age_verification_status
+        from app.services.conversation_service import get_active_character_for_user, get_or_create_conversation
+        from app.services.relationship_service import VALID_DYNAMIC_MODES
+
+        mode_arg = raw_text.split(None, 1)[1].strip().lower()
+        if mode_arg not in VALID_DYNAMIC_MODES:
+            return {
+                "ok": True,
+                "action": "vibe_help",
+                "reply": await _reply("Vibes: `/vibe romantic`, `/vibe playful`, `/vibe deep`, `/vibe friendly`, `/vibe mature` (18+ verified, non-explicit)."),
+            }
+        if mode_arg == "mature":
+            st = get_age_verification_status(db, user.id)
+            if not st["verified"]:
+                msg = (
+                    "🔒 18+ Mature Romance is restricted on this account."
+                    if st["under_18_blocked"]
+                    else "🔞 Verify your age first to unlock Mature Romance (18+):\n`/ageverify 15-08-2002`"
+                )
+                return {"ok": True, "action": "vibe_age_locked", "reply": await _reply(msg)}
+        user.default_relationship_mode = mode_arg
+        char = get_active_character_for_user(db, user, bot_key=active_bot)
+        if char:
+            conv = get_or_create_conversation(db, user_id=user.id, character_id=char.id, channel="whatsapp", bot_key=active_bot, default_dynamic=mode_arg)
+            conv.dynamic_mode = mode_arg
+        db.commit()
+        lbl = "Mature Romance (18+)" if mode_arg == "mature" else mode_arg.title()
+        return {"ok": True, "action": "vibe_updated", "reply": await _reply(f"✅ Vibe updated to *{lbl}*!")}
+
     # 8) Text TRX / TID order submission
     trx_match = _TRX_RE.search(raw_text)
     if trx_match:
@@ -648,7 +742,51 @@ async def handle_whatsapp_incoming(
             "reply": await _reply(f"✅ Receipt received! Verification takes 5-15 mins.\nOrder Ref: *#{order.id[:8]}* (TRX: `{ref_id}`)"),
         }
 
-    # 9) Instant greeting fast-path (<20ms, zero Ollama wait)
+    # 9) Instant photo reply (`/photo` or natural-language pic request — strictly SFW & safety-gated)
+    from app.security.sanitize import detect_unsafe_request
+    from app.services.age_verification import is_age_verified
+    from app.services.media_gallery import is_photo_request, pick_random_media
+
+    if (
+        (low in {"/photo", "photo", "pic", "selfie"} or is_photo_request(raw_text))
+        and not detect_unsafe_request(raw_text)
+        and user.status not in {"blocked", "suspended", "deleted"}
+    ):
+        allowed_q, used_q, limit_q, _ = check_daily_quota(db, user.id)
+        if allowed_q:
+            picked = pick_random_media(
+                db,
+                bot_key=active_bot,
+                media_type="photo",
+                allow_mature=is_age_verified(db, user.id),
+                user_id=user.id,
+                hint_text=raw_text,
+            )
+            if picked:
+                item, img_path = picked
+                caption = str(item.get("caption") or "").strip() or "Yeh lo ek fresh pic 😊"
+                sent_ok = False
+                if send_reply:
+                    sent_ok = await waha_send_image(norm_phone, img_path, caption=caption)
+                    if not sent_ok:
+                        await waha_send_text(norm_phone, caption)
+                last_sent["ok"] = sent_ok
+                return {
+                    "ok": True,
+                    "action": "send_photo",
+                    "bot_key": active_bot,
+                    "filename": img_path.name,
+                    "sent": sent_ok,
+                    "reply": caption,
+                }
+        else:
+            return {
+                "ok": True,
+                "action": "quota_exceeded",
+                "reply": await _reply(f"Aaj ki daily limit ({used_q}/{limit_q}) puri ho gayi hai. Midnight UTC par reset hogi!"),
+            }
+
+    # 10) Instant greeting fast-path (<20ms, zero Ollama wait)
     from app.services.conversation_service import (
         build_instant_greeting_reply,
         get_active_character_for_user,

@@ -380,6 +380,8 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def cmd_vibe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message or not update.effective_user:
         return
+    from app.services.age_verification import get_age_verification_status
+
     args = context.args or []
     mode_arg = args[0].lower().strip() if args else ""
     if mode_arg not in VALID_DYNAMIC_MODES:
@@ -388,13 +390,31 @@ async def cmd_vibe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "• /vibe romantic — Sweet girlfriend/boyfriend closeness\n"
             "• /vibe playful — Flirty banter & teasing fun\n"
             "• /vibe deep — Heart-to-heart emotional connection\n"
-            "• /vibe friendly — Warm close-companion mode",
+            "• /vibe friendly — Warm close-companion mode\n"
+            "• /vibe mature — Bold 18+ Mature Romance (flirty & passionate, strictly non-explicit; requires /ageverify)",
             reply_markup=back_to_menu_keyboard(),
         )
         return
     bot_key = _bot_key(context)
     with session_scope() as db:
         user, _ = _register_from_update(db, update, bot_key=bot_key)
+        if mode_arg == "mature":
+            age_status = get_age_verification_status(db, user.id)
+            if not age_status["verified"]:
+                if age_status["under_18_blocked"]:
+                    await update.effective_message.reply_text(
+                        "🔒 Mature Romance (18+) mode is locked on this account because age verification indicated under 18.\n"
+                        "You can keep using /vibe friendly, /vibe playful, or /vibe deep.",
+                        reply_markup=back_to_menu_keyboard(),
+                    )
+                else:
+                    await update.effective_message.reply_text(
+                        "🔞 Mature Romance (18+) is gated for verified adults only (non-explicit bold romance — no nudity/NSFW).\n"
+                        "Verify your Date of Birth first using:\n"
+                        "/ageverify DD-MM-YYYY (example: /ageverify 15-08-2002)",
+                        reply_markup=back_to_menu_keyboard(),
+                    )
+                return
         user.default_relationship_mode = mode_arg
         active = get_active_character_for_user(db, user, bot_key=bot_key)
         char_name = active.name if active else "your companion"
@@ -403,10 +423,125 @@ async def cmd_vibe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 db, user_id=user.id, character_id=active.id, bot_key=bot_key, default_dynamic=mode_arg
             )
             conv.dynamic_mode = mode_arg
+    label = "Mature Romance (18+)" if mode_arg == "mature" else mode_arg.title()
     await update.effective_message.reply_text(
-        f"Updated relationship vibe with {char_name} to {mode_arg.title()}.",
+        f"Updated relationship vibe with {char_name} to {label}.",
         reply_markup=back_to_menu_keyboard(),
     )
+
+
+async def cmd_ageverify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.services.age_verification import get_age_verification_status, verify_user_dob
+
+    bot_key = _bot_key(context)
+    raw_dob = " ".join(context.args or []).strip()
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        if not raw_dob:
+            status = get_age_verification_status(db, user.id)
+            if status["verified"]:
+                age_note = f" ({status['age']}+)" if status.get("age") else ""
+                await update.effective_message.reply_text(
+                    f"✅ Your account is already 18+ verified{age_note}.\n"
+                    "Use /vibe mature anytime for Mature Romance (bold & flirty, strictly non-explicit).",
+                    reply_markup=back_to_menu_keyboard(),
+                )
+                return
+            if status["under_18_blocked"]:
+                await update.effective_message.reply_text(
+                    "🔒 18+ Mature Romance mode is restricted on this account because age verification indicated under 18.",
+                    reply_markup=back_to_menu_keyboard(),
+                )
+                return
+            context.user_data["companion_sub_state"] = "awaiting_age_dob"
+            await update.effective_message.reply_text(
+                "🔞 *18+ Age Verification*\n"
+                "Please reply with your Date of Birth to unlock Mature Romance (18+) mode:\n"
+                "Format: `DD-MM-YYYY` (example: `15-08-2002`) or `YYYY-MM-DD`\n\n"
+                "_Note: Mature Romance is bold, flirty & romantic — strictly non-explicit (no nudity or NSFW content)._",
+                parse_mode="Markdown",
+                reply_markup=back_to_menu_keyboard(),
+            )
+            return
+
+        res = verify_user_dob(db, user.id, raw_dob, source="telegram_dob")
+        await update.effective_message.reply_text(
+            ("✅ " if res.get("verified") else "🔒 ") + str(res.get("message") or ""),
+            reply_markup=back_to_menu_keyboard(),
+        )
+        context.user_data.pop("companion_sub_state", None)
+
+
+async def cmd_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.services.age_verification import is_age_verified
+    from app.services.media_gallery import pick_random_media
+
+    bot_key = _bot_key(context)
+    hint = " ".join(context.args or []).strip()
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        allow_mature = is_age_verified(db, user.id)
+        picked = pick_random_media(
+            db,
+            bot_key=bot_key,
+            media_type="photo",
+            allow_mature=allow_mature,
+            user_id=user.id,
+            hint_text=hint,
+        )
+    if not picked:
+        await update.effective_message.reply_text(
+            "Abhi koi photo available nahi hai — thodi der baad dobara try karo 😊",
+            reply_markup=back_to_menu_keyboard(),
+        )
+        return
+    item, file_path = picked
+    caption = str(item.get("caption") or "").strip() or None
+    try:
+        with file_path.open("rb") as fp:
+            await update.effective_message.reply_photo(photo=fp, caption=caption)
+    except Exception:
+        await update.effective_message.reply_text("Couldn't send the photo right now. Please try again in a moment.")
+
+
+async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_user:
+        return
+    from app.services.age_verification import is_age_verified
+    from app.services.media_gallery import pick_random_media
+
+    bot_key = _bot_key(context)
+    with session_scope() as db:
+        user, _ = _register_from_update(db, update, bot_key=bot_key)
+        allow_mature = is_age_verified(db, user.id)
+        picked = pick_random_media(
+            db,
+            bot_key=bot_key,
+            media_type="voice",
+            allow_mature=allow_mature,
+            user_id=user.id,
+        )
+    if not picked:
+        await update.effective_message.reply_text(
+            "Abhi voice notes feature setup ho raha hai — tab tak text pe baat karte hain 😊",
+            reply_markup=back_to_menu_keyboard(),
+        )
+        return
+    item, file_path = picked
+    caption = str(item.get("caption") or "").strip() or None
+    try:
+        with file_path.open("rb") as fp:
+            if file_path.suffix.lower() == ".ogg":
+                await update.effective_message.reply_voice(voice=fp, caption=caption)
+            else:
+                await update.effective_message.reply_audio(audio=fp, caption=caption)
+    except Exception:
+        await update.effective_message.reply_text("Couldn't send the voice note right now. Please try again in a moment.")
+
 
 
 async def cmd_story(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -710,7 +845,15 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         with session_scope() as db:
             user, _ = _register_from_update(db, update, bot_key=bk)
             try:
-                if comp_state == "awaiting_promo":
+                if comp_state == "awaiting_age_dob":
+                    from app.services.age_verification import verify_user_dob
+
+                    age_res = verify_user_dob(db, user.id, text, source="telegram_dob")
+                    await update.effective_message.reply_text(
+                        ("✅ " if age_res.get("verified") else "🔒 ") + str(age_res.get("message") or ""),
+                        reply_markup=back_to_menu_keyboard(),
+                    )
+                elif comp_state == "awaiting_promo":
                     res = redeem_promo_code(db, user_id=user.id, raw_code=text)
                     await update.effective_message.reply_text(f"✅ {res['summary']}", reply_markup=back_to_menu_keyboard())
                 elif comp_state == "awaiting_ticket":
@@ -787,6 +930,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     model_override = ""
     est_prompt_tokens = 0
     early_reply = None
+    photo_to_send = None
     conv_id = ""
     user_id = ""
     char_id = ""
@@ -826,6 +970,8 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                             else:
                                 early_reply = f"You've reached your daily allowance of {daily_limit} messages ({used_today}/{daily_limit}). Your quota resets at UTC midnight."
                         else:
+                            from app.services.age_verification import get_age_verification_status
+
                             detected_lang = detect_language(cleaned_text, preferred=user.preferred_language)
                             default_dyn = (
                                 getattr(user, "default_relationship_mode", "")
@@ -839,6 +985,13 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                 bot_key=bot_key,
                                 default_dynamic=default_dyn,
                             )
+                            if default_dyn == "mature" or getattr(conv, "dynamic_mode", "") == "mature":
+                                age_st = get_age_verification_status(db, user.id)
+                                if not age_st["verified"]:
+                                    fallback_mode = "friendly" if age_st["under_18_blocked"] else "romantic"
+                                    conv.dynamic_mode = fallback_mode
+                                    if getattr(user, "default_relationship_mode", "") == "mature":
+                                        user.default_relationship_mode = fallback_mode
                             conv.detected_language = detected_lang
                             conv.updated_at = datetime.now(timezone.utc)
                             user.last_active_at = datetime.now(timezone.utc)
@@ -874,6 +1027,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                     db.flush()
 
                                     from app.services.conversation_service import build_instant_greeting_reply
+                                    from app.services.media_gallery import is_photo_request, pick_random_media
                                     from app.services.training_service import is_short_greeting, retrieve_training_context
 
                                     if is_short_greeting(cleaned_text):
@@ -909,6 +1063,45 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                                             tokens_estimated=estimate_tokens(cleaned_text) + estimate_tokens(instant_text),
                                         )
                                         early_reply = instant_text
+                                    elif is_photo_request(cleaned_text):
+                                        allow_mature = get_age_verification_status(db, user.id)["verified"]
+                                        picked = pick_random_media(
+                                            db,
+                                            bot_key=bot_key,
+                                            media_type="photo",
+                                            allow_mature=allow_mature,
+                                            user_id=user.id,
+                                            hint_text=cleaned_text,
+                                        )
+                                        if picked:
+                                            item, file_path = picked
+                                            photo_caption = str(item.get("caption") or "").strip() or "Yeh lo ek fresh pic 😊"
+                                            photo_to_send = (photo_caption, file_path)
+                                            db.add(
+                                                Message(
+                                                    conversation_id=conv.id,
+                                                    user_id=user.id,
+                                                    character_id=character.id,
+                                                    bot_key=bot_key,
+                                                    role="assistant",
+                                                    content=f"[Photo] {photo_caption}",
+                                                    language=detected_lang,
+                                                    model_name="bundled-gallery",
+                                                    latency_ms=1,
+                                                    token_estimate=estimate_tokens(photo_caption),
+                                                    inference_failed=False,
+                                                )
+                                            )
+                                            conv.message_count += 1
+                                            conv.updated_at = datetime.now(timezone.utc)
+                                            record_usage(
+                                                db,
+                                                user_id=user.id,
+                                                succeeded=True,
+                                                latency_ms=1,
+                                                tokens_estimated=estimate_tokens(cleaned_text) + estimate_tokens(photo_caption),
+                                            )
+                                            early_reply = photo_caption
                                     else:
                                         if settings.memory_auto_extract and user.memory_enabled:
                                             extract_and_store_memories(
@@ -1090,6 +1283,15 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             await typing_task
         except Exception:
             pass
+
+    if photo_to_send is not None:
+        photo_caption, photo_path = photo_to_send
+        try:
+            with photo_path.open("rb") as fp:
+                await update.effective_message.reply_photo(photo=fp, caption=photo_caption[:1000])
+            return
+        except Exception as exc:
+            logger.warning("Failed to auto-send photo for bot '%s': %s", bot_key, exc)
 
     chunks = split_telegram_message(reply_text, limit=min(settings.telegram_max_message_length, 4000))
     for chunk in chunks:

@@ -554,6 +554,47 @@ app.post("/api/sendText", requireApiKey, async (req, res) => {
   }
 });
 
+app.post("/api/sendImage", requireApiKey, async (req, res) => {
+  const jid = normalizeJid(req.body && req.body.chatId);
+  const imageBase64 = String((req.body && req.body.imageBase64) || "");
+  const mimetype = String((req.body && req.body.mimetype) || "image/jpeg");
+  const caption = String((req.body && req.body.caption) || "").slice(0, 1000);
+  if (!jid || !imageBase64) {
+    return res.status(400).json({ error: "chatId and imageBase64 are required." });
+  }
+  if (
+    jid.endsWith("@g.us") ||
+    jid.endsWith("@newsletter") ||
+    jid.endsWith("@broadcast") ||
+    jid === "status@broadcast"
+  ) {
+    return res.json({ ok: true, ignored: "group_or_status" });
+  }
+  if (!["image/jpeg", "image/png", "image/webp"].includes(mimetype.toLowerCase())) {
+    return res.status(400).json({ error: "Unsupported image mimetype." });
+  }
+  if (!sock || sessionStatus !== "WORKING") {
+    console.warn(`[WA-Bridge] sendImage refused (status=${sessionStatus}) to=${maskJid(jid)}`);
+    return res.status(503).json({ error: `WhatsApp session not connected (${sessionStatus}).` });
+  }
+  if (!allowOutgoingSend(jid)) {
+    console.warn(`[WA-Bridge] Anti-ban rate limit hit for to=${maskJid(jid)}`);
+    return res.status(429).json({ error: "Anti-ban rate limit exceeded. Please slow down." });
+  }
+  try {
+    const buffer = Buffer.from(imageBase64, "base64");
+    if (!buffer.length || buffer.length > 6 * 1024 * 1024) {
+      return res.status(400).json({ error: "Image buffer invalid or exceeds 6 MB." });
+    }
+    const sent = await sock.sendMessage(jid, { image: buffer, mimetype, caption });
+    console.log(`[WA-Bridge] Sent image to=${maskJid(jid)} bytes=${buffer.length}`);
+    return res.json({ ok: true, id: sent && sent.key ? sent.key.id : "" });
+  } catch (err) {
+    console.error(`[WA-Bridge] sendImage FAILED to=${maskJid(jid)}:`, String(err && err.message));
+    return res.status(500).json({ error: String(err && err.message) });
+  }
+});
+
 app.post("/api/startTyping", requireApiKey, async (req, res) => {
   const jid = normalizeJid(req.body && req.body.chatId);
   if (sock && sessionStatus === "WORKING" && jid) {

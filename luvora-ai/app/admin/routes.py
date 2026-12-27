@@ -448,6 +448,9 @@ def list_users(
         char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
         bonus_msgs = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
         is_unlimited = bool(plan.code == "unlimited" or int(plan.daily_message_limit) >= 999999)
+        from app.services.age_verification import get_age_verification_status
+
+        age_st = get_age_verification_status(db, u.id)
         items.append(
             {
                 "id": u.id,
@@ -461,6 +464,9 @@ def list_users(
                 "plan_name": plan.name,
                 "is_vip": is_vip,
                 "is_unlimited": is_unlimited,
+                "age_verified": bool(age_st["verified"]),
+                "age_under_18": bool(age_st["under_18_blocked"]),
+                "age_years": age_st["age"],
                 "has_expired_sub": has_expired,
                 "subscription_expires_at": sub.expires_at.isoformat() if sub and sub.expires_at else None,
                 "bonus_messages": bonus_msgs,
@@ -588,6 +594,45 @@ async def admin_toggle_unlimited_access(
         "subscription_id": sub.id,
         "expires_at": None,
     }
+
+
+@router.post("/users/{user_id}/age-verify")
+async def admin_update_age_verification(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Admin override for 18+ Mature Romance age gate ('verify' | 'reset' | 'block', audited)."""
+    from app.services.age_verification import admin_set_age_verification
+
+    admin, session = auth
+    verify_csrf(request, session)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = str(body.get("action") or "").strip().lower()
+    try:
+        status = admin_set_age_verification(db, user_id, action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action=f"user.age_verify_{action}",
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        details={"action": action, "verified": bool(status["verified"]), "under_18_blocked": bool(status["under_18_blocked"])},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"ok": True, "user_id": user_id, **status}
 
 
 @router.delete("/users/{user_id}")
@@ -4061,4 +4106,104 @@ async def admin_whatsapp_restart(
     return res
 
 
+@router.get("/media")
+def admin_list_media_gallery(
+    bot_key: str = Query(default="all"),
+    media_type: str = Query(default=""),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """List SFW companion photos & voice notes stored in UPLOAD_DIR/gallery."""
+    from app.services.media_gallery import list_gallery_items
 
+    all_items = list_gallery_items(db)
+    filtered = list_gallery_items(
+        db,
+        bot_key=bot_key.strip().lower() if bot_key and bot_key != "all" else None,
+        media_type=media_type.strip().lower() if media_type in {"photo", "voice"} else None,
+    )
+    return {
+        "total": len(filtered),
+        "photo_count": sum(1 for x in all_items if x.get("media_type") == "photo"),
+        "voice_count": sum(1 for x in all_items if x.get("media_type") == "voice"),
+        "items": filtered,
+    }
+
+
+@router.post("/media")
+async def admin_upload_media_gallery(
+    request: Request,
+    file: UploadFile = File(...),
+    media_type: str = Form("photo"),
+    bot_key: str = Form("alina"),
+    caption: str = Form(""),
+    mood: str = Form("sweet"),
+    is_adult_only: bool = Form(False),
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Upload a validated SFW photo (JPG/PNG/WebP) or voice note (OGG/MP3/M4A/WAV) for /photo & /voice."""
+    from app.services.media_gallery import save_gallery_item
+
+    admin, session = auth
+    verify_csrf(request, session)
+    data = await file.read()
+    try:
+        item = save_gallery_item(
+            db,
+            data=data,
+            original_filename=file.filename or "",
+            media_type=media_type,
+            bot_key=bot_key,
+            caption=caption,
+            mood=mood,
+            is_adult_only=bool(is_adult_only),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    write_audit_log(
+        db,
+        action="media.uploaded",
+        actor_id=admin.id,
+        target_type="media_gallery",
+        target_id=item["id"],
+        details={
+            "media_type": item["media_type"],
+            "bot_key": item["bot_key"],
+            "mood": item["mood"],
+            "is_adult_only": item["is_adult_only"],
+            "size_bytes": item["size_bytes"],
+        },
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"ok": True, "item": item}
+
+
+@router.delete("/media/{item_id}")
+def admin_delete_media_gallery(
+    item_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete an SFW gallery item and safely unlink its file."""
+    from app.services.media_gallery import delete_gallery_item
+
+    admin, session = auth
+    verify_csrf(request, session)
+    deleted = delete_gallery_item(db, item_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Media item not found.")
+    write_audit_log(
+        db,
+        action="media.deleted",
+        actor_id=admin.id,
+        target_type="media_gallery",
+        target_id=item_id,
+        details={"deleted": True},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"status": "deleted", "id": item_id}

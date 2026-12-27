@@ -20,6 +20,7 @@ from app.config import get_settings
 from app.security.sanitize import redact_secrets
 from app.services.bot_registry import BOT_SPECS, normalize_bot_key
 from app.telegram.handlers.commands import (
+    cmd_ageverify,
     cmd_characters,
     cmd_credits,
     cmd_help,
@@ -27,6 +28,7 @@ from app.telegram.handlers.commands import (
     cmd_link,
     cmd_memory,
     cmd_menu,
+    cmd_photo,
     cmd_privacy,
     cmd_profile,
     cmd_reset,
@@ -37,6 +39,7 @@ from app.telegram.handlers.commands import (
     cmd_subscribe,
     cmd_support,
     cmd_vibe,
+    cmd_voice,
     error_handler,
     handle_callback_query,
     handle_text_message,
@@ -49,7 +52,10 @@ BOT_DESCRIPTION = BOT_SPECS["default"]["description"]
 
 BOT_COMMANDS = [
     BotCommand("menu", "Quick interactive menu"),
-    BotCommand("vibe", "Switch Romantic / Playful / Deep vibe"),
+    BotCommand("vibe", "Switch Romantic / Playful / Mature 18+ vibe"),
+    BotCommand("photo", "Get a cute SFW photo from your companion"),
+    BotCommand("voice", "Get a sweet voice note from your companion"),
+    BotCommand("ageverify", "Verify 18+ age for Mature Romance"),
     BotCommand("story", "Set our custom backstory"),
     BotCommand("characters", "Companion info or switch"),
     BotCommand("subscribe", "Plans, Premium & Promo codes"),
@@ -132,6 +138,9 @@ def _attach_handlers(app: Application, bot_key: str = "default") -> None:
         "support": cmd_support,
         "link": cmd_link,
         "vibe": cmd_vibe,
+        "photo": cmd_photo,
+        "voice": cmd_voice,
+        "ageverify": cmd_ageverify,
         "story": cmd_story,
     }
     for name, handler in command_map.items():

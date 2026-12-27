@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from app.models.character import Character
     from app.models.conversation import Conversation
 
-VALID_DYNAMIC_MODES: tuple[str, ...] = ("romantic", "playful", "deep", "friendly")
+VALID_DYNAMIC_MODES: tuple[str, ...] = ("romantic", "playful", "deep", "friendly", "mature")
 
 _STAGE_THRESHOLDS: list[tuple[int, str]] = [
     (80, "Devoted"),
@@ -38,6 +38,8 @@ def derive_mood(intent: str, *, dynamic_mode: str, affection_score: int) -> str:
     if intent == "supportive":
         return "comforting"
     if intent == "warm_friendly":
+        if dynamic_mode == "mature":
+            return "flirty" if affection_score < 65 else "passionate"
         if dynamic_mode == "romantic":
             return "affectionate" if affection_score >= 45 else "flirty"
         return "tender"
@@ -46,7 +48,9 @@ def derive_mood(intent: str, *, dynamic_mode: str, affection_score: int) -> str:
     if intent == "creative":
         return "dreamy"
     if intent == "greeting":
-        return "happy" if dynamic_mode == "romantic" else "warm"
+        return "happy" if dynamic_mode in {"romantic", "mature"} else "warm"
+    if dynamic_mode == "mature":
+        return "flirty" if affection_score < 60 else "passionate"
     if dynamic_mode == "romantic" and affection_score >= 60:
         return "affectionate"
     if dynamic_mode == "deep":
@@ -71,7 +75,7 @@ def update_relationship_state(
         delta += 1
     if len((user_text or "").strip()) >= 55:
         delta += 1
-    if mode == "romantic" and intent == "warm_friendly":
+    if mode in {"romantic", "mature"} and intent == "warm_friendly":
         delta += 1
 
     current_score = int(getattr(conversation, "affection_score", 20) or 0)
@@ -100,6 +104,13 @@ def dynamic_mode_guidance(
     affection_style: str,
 ) -> str:
     style_note = (affection_style or "warm, sweet & attentive").strip()
+    if dynamic_mode == "mature":
+        return (
+            f"Dynamic: Mature Romance 18+ vibe (verified adult; Bond {affection_score}/100 · {affection_stage}, mood: {current_mood}). "
+            f"Talk like a confident, charismatic, deeply affectionate adult partner ({style_note}) — natural teasing, playful tension, "
+            "late-night closeness, poetic compliments, and genuine emotional chemistry in the user's language (English, Urdu, or Roman Urdu). "
+            "Sound effortlessly human, warm, and unscripted with zero clichés — strictly classy and non-explicit (no nudity, no graphic sexual content, no erotica)."
+        )
     if dynamic_mode == "romantic":
         return (
             f"Dynamic: Girlfriend/Boyfriend romantic vibe (Bond {affection_score}/100 · {affection_stage}, mood: {current_mood}). "

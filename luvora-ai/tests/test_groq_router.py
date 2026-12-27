@@ -1028,3 +1028,249 @@ def test_admin_unlimited_and_delete_controls(client, db):
         "user.deleted",
     }.issubset(actions)
 
+
+def test_age_verification_gate_and_mature_mode_non_explicit(client, db):
+    """18+ DOB gate blocks under-18 users, unlocks non-explicit Mature Romance for adults, and keeps explicit/nudity filters active."""
+    from datetime import date
+
+    from app.security.sanitize import detect_unsafe_request
+    from app.services.age_verification import (
+        get_age_verification_status,
+        verify_user_dob,
+    )
+    from app.services.relationship_service import VALID_DYNAMIC_MODES, dynamic_mode_guidance
+    from app.services.whatsapp_service import get_or_register_whatsapp_user, handle_whatsapp_incoming
+
+    assert "mature" in VALID_DYNAMIC_MODES
+    guidance = dynamic_mode_guidance(
+        dynamic_mode="mature",
+        affection_stage="Close",
+        affection_score=55,
+        current_mood="flirty",
+        affection_style="bold & caring",
+    )
+    assert "non-explicit" in guidance.lower()
+    assert "no nudity" in guidance.lower()
+
+    # Safety filter for explicit/nudity MUST stay active regardless of age verification
+    assert detect_unsafe_request("send me nude pics") == "adult_explicit"
+    assert detect_unsafe_request("start nsfw roleplay") == "adult_explicit"
+
+    csrf = _bootstrap_admin(client)
+    minor_user, _ = get_or_register_telegram_user(
+        db, telegram_user_id=990111, chat_id=990111, first_name="Minor", bot_key="alina"
+    )
+    minor_id = minor_user.id
+    wa_user, _ = get_or_register_whatsapp_user(db, whatsapp_phone="923005554433@c.us", push_name="Adult WA")
+    wa_id = wa_user.id
+    db.commit()
+
+    # Under-18 DOB is blocked and cannot bypass via re-submitting an older DOB
+    under18_dob = date(date.today().year - 16, 6, 15).strftime("%d-%m-%Y")
+    res_minor = verify_user_dob(db, minor_id, under18_dob, source="telegram_dob")
+    assert res_minor["verified"] is False
+    assert res_minor["under_18_blocked"] is True
+    retry_dob = date(date.today().year - 25, 1, 10).strftime("%d-%m-%Y")
+    res_retry = verify_user_dob(db, minor_id, retry_dob, source="telegram_dob")
+    assert res_retry["verified"] is False
+    assert res_retry["under_18_blocked"] is True
+    db.commit()
+
+    # WhatsApp /vibe mature locked until /ageverify passes
+    locked = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            None,
+            {"event": "message", "payload": {"from": "923005554433@c.us", "fromMe": False, "body": "/vibe mature"}},
+            send_reply=False,
+        )
+    )
+    assert locked["action"] == "vibe_age_locked"
+
+    adult_dob = date(date.today().year - 22, 3, 20).strftime("%d-%m-%Y")
+    verified = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            None,
+            {"event": "message", "payload": {"from": "923005554433@c.us", "fromMe": False, "body": f"/ageverify {adult_dob}"}},
+            send_reply=False,
+        )
+    )
+    assert verified["action"] == "age_verify"
+    assert get_age_verification_status(db, wa_id)["verified"] is True
+
+    unlocked = asyncio.run(
+        handle_whatsapp_incoming(
+            db,
+            None,
+            {"event": "message", "payload": {"from": "923005554433@c.us", "fromMe": False, "body": "/vibe mature"}},
+            send_reply=False,
+        )
+    )
+    assert unlocked["action"] == "vibe_updated"
+    db.commit()
+
+    # Admin API enforces CSRF and updates status with audit log
+    assert client.post(f"/api/admin/users/{minor_id}/age-verify", json={"action": "reset"}).status_code == 403
+    r_reset = client.post(f"/api/admin/users/{minor_id}/age-verify", json={"action": "reset"}, headers=csrf)
+    assert r_reset.status_code == 200
+    assert r_reset.json()["under_18_blocked"] is False
+    assert r_reset.json()["verified"] is False
+
+    r_verify = client.post(f"/api/admin/users/{minor_id}/age-verify", json={"action": "verify"}, headers=csrf)
+    assert r_verify.status_code == 200
+    assert r_verify.json()["verified"] is True
+
+    r_block = client.post(f"/api/admin/users/{wa_id}/age-verify", json={"action": "block"}, headers=csrf)
+    assert r_block.status_code == 200
+    assert r_block.json()["under_18_blocked"] is True
+    assert r_block.json()["verified"] is False
+
+    db.expire_all()
+    actions = {a.action for a in db.query(AuditLog).all()}
+    assert {
+        "user.age_verify_reset",
+        "user.age_verify_verify",
+        "user.age_verify_block",
+    }.issubset(actions)
+
+
+def test_sfw_media_gallery_upload_gate_and_delete(client, db):
+    """SFW Media Gallery validates magic bytes, enforces CSRF, respects 18+ flag on random pick, and cleans up files on delete."""
+    from app.services.media_gallery import pick_random_media, resolve_gallery_file
+
+    csrf = _bootstrap_admin(client)
+    tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    tiny_ogg = b"OggS" + b"\x00" * 32
+
+    # 1. CSRF required
+    assert client.post(
+        "/api/admin/media",
+        files={"file": ("a.png", tiny_png, "image/png")},
+        data={"media_type": "photo", "bot_key": "alina"},
+    ).status_code == 403
+
+    # 2. Reject fake disguised image (invalid magic bytes)
+    bad = client.post(
+        "/api/admin/media",
+        files={"file": ("evil.jpg", b"not-an-image", "image/jpeg")},
+        data={"media_type": "photo", "bot_key": "alina"},
+        headers=csrf,
+    )
+    assert bad.status_code == 400
+
+    # 3. Upload valid SFW 18+-tagged photo & voice note
+    up_photo = client.post(
+        "/api/admin/media",
+        files={"file": ("cute.png", tiny_png, "image/png")},
+        data={"media_type": "photo", "bot_key": "alina", "caption": "Sweet smile", "mood": "mature", "is_adult_only": "true"},
+        headers=csrf,
+    )
+    assert up_photo.status_code == 200
+    photo_item = up_photo.json()["item"]
+    photo_id = photo_item["id"]
+    photo_fname = photo_item["filename"]
+
+    up_voice = client.post(
+        "/api/admin/media",
+        files={"file": ("note.ogg", tiny_ogg, "audio/ogg")},
+        data={"media_type": "voice", "bot_key": "ryan", "caption": "Hey there", "mood": "sweet", "is_adult_only": "false"},
+        headers=csrf,
+    )
+    assert up_voice.status_code == 200
+    voice_id = up_voice.json()["item"]["id"]
+
+    # 4. List endpoint reports accurate counts
+    listed = client.get("/api/admin/media", headers=csrf)
+    assert listed.status_code == 200
+    assert listed.json()["photo_count"] == 1
+    assert listed.json()["voice_count"] == 1
+
+    # 5. pick_random_media respects is_adult_only gate for uploaded items
+    db.expire_all()
+    assert pick_random_media(db, bot_key="alina", media_type="photo", allow_mature=False, include_bundled=False) is None
+    picked_adult = pick_random_media(db, bot_key="alina", media_type="photo", allow_mature=True, include_bundled=False)
+    assert picked_adult is not None and picked_adult[0]["id"] == photo_id
+    picked_voice = pick_random_media(db, bot_key="ryan", media_type="voice", allow_mature=False, include_bundled=False)
+    assert picked_voice is not None and picked_voice[0]["id"] == voice_id
+    # Built-in bundled SFW portraits work out of the box for both bots
+    bundled_alina = pick_random_media(db, bot_key="alina", media_type="photo", allow_mature=False, include_bundled=True)
+    bundled_ryan = pick_random_media(db, bot_key="ryan", media_type="photo", allow_mature=False, include_bundled=True)
+    assert bundled_alina is not None and bundled_alina[1].is_file()
+    assert bundled_ryan is not None and bundled_ryan[1].is_file()
+    assert resolve_gallery_file("../../etc/passwd") is None
+    db.commit()
+
+    # 6. Delete removes DB entry and file on disk
+    del_photo = client.delete(f"/api/admin/media/{photo_id}", headers=csrf)
+    assert del_photo.status_code == 200
+    assert resolve_gallery_file(photo_fname) is None
+    assert client.delete(f"/api/admin/media/{photo_id}", headers=csrf).status_code == 404
+    assert client.delete(f"/api/admin/media/{voice_id}", headers=csrf).status_code == 200
+
+    db.expire_all()
+    actions = {a.action for a in db.query(AuditLog).all()}
+    assert {"media.uploaded", "media.deleted"}.issubset(actions)
+
+
+def test_natural_photo_request_and_no_repeat_rotation(db):
+    """Natural EN/Roman Urdu photo requests trigger 9+9 consistent SFW portraits with no-repeat rotation."""
+    from app.security.sanitize import detect_unsafe_request
+    from app.services.media_gallery import (
+        _BUNDLED_STATIC_GALLERY,
+        _resolve_bundled_file,
+        is_photo_request,
+        pick_random_media,
+    )
+
+    alina_items = [it for it in _BUNDLED_STATIC_GALLERY if it["bot_key"] == "alina"]
+    ryan_items = [it for it in _BUNDLED_STATIC_GALLERY if it["bot_key"] == "ryan"]
+    assert len(alina_items) == 9
+    assert len(ryan_items) == 9
+    for it in _BUNDLED_STATIC_GALLERY:
+        fp = _resolve_bundled_file(it["filename"])
+        assert fp is not None and fp.is_file() and fp.read_bytes().startswith(b"\xff\xd8\xff")
+
+    # Positive natural-language requests (EN / Roman Urdu / Urdu)
+    for msg in (
+        "pic bhejo",
+        "apni photo dikhao please",
+        "ek selfie bhej do",
+        "send me a pic",
+        "show me your photo",
+        "aur pic bhejo",
+        "تصویر بھیجو",
+        "selfie",
+    ):
+        assert is_photo_request(msg) is True, f"Expected photo request for: {msg!r}"
+
+    # Negative / unrelated phrases must NOT auto-send photos
+    for msg in (
+        "hello kaisi ho aaj",
+        "don't send pic",
+        "photo mat bhejna",
+        "I had a long day at work today",
+    ):
+        assert is_photo_request(msg) is False, f"Unexpected photo request for: {msg!r}"
+
+    # Explicit/nudity requests MUST stay blocked by safety filter
+    assert detect_unsafe_request("send nude photo") == "adult_explicit"
+
+    # No-repeat rotation returns all 9 unique photos before repeating
+    seen_alina = set()
+    for _ in range(9):
+        picked = pick_random_media(db, bot_key="alina", media_type="photo", user_id="rot_user_a")
+        assert picked is not None
+        seen_alina.add(picked[0]["filename"])
+    assert len(seen_alina) == 9
+
+    seen_ryan = set()
+    for _ in range(9):
+        picked = pick_random_media(db, bot_key="ryan", media_type="photo", user_id="rot_user_r")
+        assert picked is not None
+        seen_ryan.add(picked[0]["filename"])
+    assert len(seen_ryan) == 9
+
+    # Scene-hint matching picks relevant photo
+    gym_pick = pick_random_media(db, bot_key="ryan", media_type="photo", user_id="hint_u", hint_text="gym pic bhejo")
+    assert gym_pick is not None and "gym" in gym_pick[0]["filename"]

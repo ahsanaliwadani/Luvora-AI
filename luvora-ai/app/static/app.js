@@ -1705,7 +1705,7 @@
           <div class="user-cell">
             <span class="user-avatar-dot ${hasWa && !hasTg ? "wa" : ""}" aria-hidden="true">${escapeHtml(initial)}</span>
             <div style="min-width:0;">
-              <div class="user-cell-name">${escapeHtml(u.display_name || "User")} ${chanBadge} ${isUnlimited ? `<span class="badge-chip unlimited">∞ UNLIMITED</span>` : (u.is_vip ? `<span class="badge-chip accent">VIP</span>` : "")}</div>
+              <div class="user-cell-name">${escapeHtml(u.display_name || "User")} ${chanBadge} ${isUnlimited ? `<span class="badge-chip unlimited">∞ UNLIMITED</span>` : (u.is_vip ? `<span class="badge-chip accent">VIP</span>` : "")} ${u.age_verified ? `<span class="badge-chip accent" title="18+ verified for Mature Romance">18+</span>` : (u.age_under_18 ? `<span class="badge-chip chan-tg" title="Restricted under 18">U18</span>` : "")}</div>
               <div class="muted small mono">${escapeHtml(handleParts.filter(Boolean).join(" · "))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
             </div>
           </div>
@@ -1831,7 +1831,13 @@
               <div class="kv-row"><span class="kv-key">Telegram</span><span class="kv-val mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || "—"))}</span></div>
               <div class="kv-row"><span class="kv-key">WhatsApp</span><span class="kv-val mono">${escapeHtml(u.whatsapp_phone || "—")}</span></div>
               <div class="kv-row"><span class="kv-key">Plan Expiry</span><span class="kv-val mono">${u.is_unlimited ? "Lifetime (∞ Never Expires)" : (u.subscription_expires_at ? escapeHtml(formatDate(u.subscription_expires_at)) : "No expiry / Free")}</span></div>
+              <div class="kv-row"><span class="kv-key">18+ Mature Gate</span><span class="kv-val mono">${u.age_verified ? `Verified${u.age_years ? ` (${u.age_years}+)` : ""}` : (u.age_under_18 ? "Locked (Under 18)" : "Unverified")}</span></div>
               <div class="kv-row"><span class="kv-key">Credits</span><span class="kv-val mono">${u.credit_balance}</span></div>
+            </div>
+            <div class="row-actions wrap" style="margin:10px 0;">
+              <button type="button" class="btn secondary small-btn" id="up-age-verify">${u.age_verified ? "Re-verify 18+" : "Approve 18+"}</button>
+              <button type="button" class="btn ghost small-btn" id="up-age-reset">Reset Age Gate</button>
+              <button type="button" class="btn warn small-btn" id="up-age-block">Block 18+</button>
             </div>
             <form id="grant-plan-form" class="form-stack" style="padding-top:10px;border-top:1px solid var(--border);">
               <strong style="font-size:13px;">Manual Grant / Extend Days / Bonus Messages</strong>
@@ -1854,6 +1860,22 @@
             </form>
           `,
           (body) => {
+            const setAgeGate = async (action, label) => {
+              try {
+                await api(`/api/admin/users/${u.id}/age-verify`, {
+                  method: "POST",
+                  body: JSON.stringify({ action }),
+                });
+                toast(`18+ age gate updated: ${label}.`, "ok");
+                closeModal();
+                renderUsers();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            };
+            body.querySelector("#up-age-verify").addEventListener("click", () => setAgeGate("verify", "Verified 18+"));
+            body.querySelector("#up-age-reset").addEventListener("click", () => setAgeGate("reset", "Reset"));
+            body.querySelector("#up-age-block").addEventListener("click", () => setAgeGate("block", "Blocked (Under 18)"));
             body.querySelector("#up-memories").addEventListener("click", () => openMemoryInspector(u.id, u.display_name || "User"));
             body.querySelector("#up-unlimited").addEventListener("click", async () => {
               try {
