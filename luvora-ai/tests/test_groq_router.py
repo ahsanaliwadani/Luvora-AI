@@ -73,6 +73,8 @@ def _reset_groq_router():
         source=saved_source,
     )
     cloud_ai_router._http_client = saved_client
+    _WA_RATE_BUCKETS.clear()
+    _WA_GLOBAL_RATE_BUCKET.clear()
 
 
 def _bootstrap_admin(client) -> dict[str, str]:

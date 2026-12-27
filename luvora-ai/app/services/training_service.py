@@ -482,7 +482,8 @@ def retrieve_training_context(
             else ""
         )
 
-        # Strong exact or spelling-normalized phrase match
+        # Strong exact, spelling-normalized, or full-token-subset prompt match
+        prompt_tokens = set(_canonicalize_tokens(low_prompt)) if low_prompt else set()
         if clean_q and len(clean_q) >= 3:
             if low_prompt and (clean_q == low_prompt or (canon_q_phrase and canon_q_phrase == canon_prompt)):
                 score += 10.0
@@ -492,6 +493,8 @@ def retrieve_training_context(
                 or (canon_q_phrase and canon_prompt and (canon_q_phrase in canon_prompt or canon_prompt in canon_q_phrase))
             ):
                 score += 6.5
+            elif effective_tokens and prompt_tokens and effective_tokens.issubset(prompt_tokens):
+                score += 8.0
             elif clean_q in low_content:
                 score += 4.5
 
@@ -506,7 +509,7 @@ def retrieve_training_context(
             score += doc.priority * 0.35
             # Admin-uploaded custom training files always take precedence over built-in starter packs
             if doc.filename not in _BUILTIN_FILENAMES:
-                score += 4.0
+                score += 8.0
             if doc.category == "dialogue" and chunk.user_prompt and chunk.assistant_reply:
                 score += 1.0
             elif target_bot == "support" and doc.category == "faq":
