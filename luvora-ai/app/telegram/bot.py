@@ -217,8 +217,19 @@ async def process_webhook_update(app: Application, payload: dict) -> None:
 async def _run_polling_async(only_keys: list[str] | None = None) -> None:
     from app.config import load_telegram_tokens_from_db
     from app.database import init_db, session_scope
+    from app.security.sanitize import SecretRedactingFilter
     from app.services.ai_engine import ai_engine
     from app.services.cloud_ai_router import cloud_ai_router
+
+    settings = get_settings()
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
+    redactor = SecretRedactingFilter()
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redactor)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     init_db()
     with session_scope() as db:
@@ -227,17 +238,24 @@ async def _run_polling_async(only_keys: list[str] | None = None) -> None:
         tokens_loaded = load_telegram_tokens_from_db(db)
     logger.info("Telegram polling worker loaded %d DB token override(s).", tokens_loaded)
     logger.info(
-        "Telegram polling worker AI config loaded (mode=%s, keys=%d, tier1=%s, tier2=%s)",
+        "Telegram polling worker AI config loaded (mode=%s, keys=%d, tier1=%s, tier2=%s, tg_mode=%s, bots=%s)",
         cloud_ai_router.mode,
         cloud_ai_router.key_count,
         cloud_ai_router.primary_model,
         cloud_ai_router.fast_model,
+        settings.effective_telegram_mode,
+        ",".join(settings.configured_bot_keys()) or "none",
     )
+    if settings.effective_telegram_mode == "webhook":
+        logger.warning(
+            "WARNING: TELEGRAM_MODE=webhook is active with PUBLIC_BASE_URL! "
+            "Running luvora-bot-polling alongside webhook mode will conflict with Telegram getUpdates."
+        )
 
     apps = build_all_telegram_applications(only_keys=only_keys)
     if not apps:
         raise SystemExit(
-            "At least one Telegram token (ALINA_BOT_TOKEN, RYAN_BOT_TOKEN, or TELEGRAM_BOT_TOKEN) must be set in .env."
+            "At least one Telegram token (ALINA_BOT_TOKEN, RYAN_BOT_TOKEN, SUPPORT_BOT_TOKEN, or TELEGRAM_BOT_TOKEN) must be set."
         )
 
     started: list[tuple[str, Application]] = []
@@ -251,13 +269,47 @@ async def _run_polling_async(only_keys: list[str] | None = None) -> None:
 
     try:
         for key, app in apps.items():
-            await app.initialize()
-            await app.start()
-            await register_bot_commands(app, bot_key=key)
-            if app.updater is not None:
-                await app.updater.start_polling(drop_pending_updates=True)
-            started.append((key, app))
-            logger.info("Started Luvora AI Telegram bot '%s' in polling mode.", key)
+            try:
+                await app.initialize()
+                await app.start()
+                if settings.effective_telegram_mode == "polling":
+                    try:
+                        await app.bot.delete_webhook(drop_pending_updates=False)
+                    except Exception as wh_exc:
+                        logger.warning(
+                            "Could not clear webhook for '%s' before polling: %s",
+                            key,
+                            redact_secrets(str(wh_exc)),
+                        )
+                await register_bot_commands(app, bot_key=key)
+                if app.updater is not None:
+                    await app.updater.start_polling(
+                        drop_pending_updates=False,
+                        bootstrap_retries=-1,
+                    )
+                started.append((key, app))
+                logger.info("Started Luvora AI Telegram bot '%s' in polling mode.", key)
+            except Exception as exc:
+                logger.error(
+                    "Failed to start Telegram bot '%s' (other bots will continue): %s",
+                    key,
+                    redact_secrets(str(exc)),
+                )
+                try:
+                    if app.updater is not None and app.updater.running:
+                        await app.updater.stop()
+                except Exception:
+                    pass
+                try:
+                    await app.stop()
+                except Exception:
+                    pass
+                try:
+                    await app.shutdown()
+                except Exception:
+                    pass
+        if not started:
+            raise SystemExit("No Telegram bots could start in polling mode; check journalctl logs above.")
         await stop_event.wait()
     finally:
         for key, app in reversed(started):
