@@ -536,4 +536,137 @@ def test_cross_process_polling_sync_loads_keys_from_db(db, monkeypatch):
     assert "instant reply aa raha ha" in res.content
 
 
+def test_personas_no_chai_cliche_and_gender_paired_best_friends(db):
+    """Alina (for boys) and Ryan (for girls) have real-life best-friend prompts without chai/coffee clichés."""
+    from app.services.character_service import DEFAULT_CHARACTERS, get_character_by_slug
+    from app.services.conversation_service import build_instant_greeting_reply
+    from app.services.prompt_manager import build_character_prompt
+
+    by_slug = {c["slug"]: c for c in DEFAULT_CHARACTERS}
+    for slug in ("alina", "ryan"):
+        char_def = by_slug[slug]
+        blob = " ".join(
+            [
+                char_def["backstory"],
+                char_def["interests"],
+                char_def["welcome_message"],
+                json.dumps(char_def["example_conversations"], ensure_ascii=False),
+            ]
+        ).lower()
+        assert "chai" not in blob, f"{slug} persona should not prime chai"
+        assert "coffee" not in blob, f"{slug} persona should not prime coffee"
+        assert "espresso" not in blob, f"{slug} persona should not prime espresso"
+
+    # Build real prompts against seeded DB rows
+    tg_user, _ = get_or_register_telegram_user(db, telegram_user_id=991100, chat_id=991100, first_name="Test", bot_key="alina")
+    alina = get_character_by_slug(db, "alina")
+    ryan = get_character_by_slug(db, "ryan")
+    assert alina is not None and ryan is not None
+
+    p_alina = build_character_prompt(
+        character=alina,
+        user=tg_user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message="kya haal hai?",
+        detected_language="roman_ur",
+        bot_key="alina",
+    )
+    assert "ANTI-CLICHÉ" in p_alina.system_prompt
+    assert "kaise ho" in p_alina.system_prompt.lower()
+    assert "kar rahi hoon" in p_alina.system_prompt.lower()
+    assert "guy" in p_alina.system_prompt.lower()
+
+    p_ryan = build_character_prompt(
+        character=ryan,
+        user=tg_user,
+        memories=[],
+        summary=None,
+        recent_messages=[],
+        user_message="kya haal hai?",
+        detected_language="roman_ur",
+        bot_key="ryan",
+    )
+    assert "ANTI-CLICHÉ" in p_ryan.system_prompt
+    assert "kaisi ho" in p_ryan.system_prompt.lower()
+    assert "kar raha hoon" in p_ryan.system_prompt.lower()
+    assert "girl" in p_ryan.system_prompt.lower()
+
+    # Instant greeting checks for Roman Urdu / Urdu / EN
+    for _ in range(10):
+        g_ryan_ru = build_instant_greeting_reply(bot_key="ryan", character_name="Ryan", gender="male", detected_language="roman_ur", text="gm")
+        g_ryan_en = build_instant_greeting_reply(bot_key="ryan", character_name="Ryan", gender="male", detected_language="en", text="gm")
+        g_ryan_ur = build_instant_greeting_reply(bot_key="ryan", character_name="Ryan", gender="male", detected_language="ur", text="kkrh")
+        assert "chai" not in g_ryan_ru.lower() and "coffee" not in g_ryan_ru.lower()
+        assert "chai" not in g_ryan_en.lower() and "coffee" not in g_ryan_en.lower()
+        assert "کیا کر رہی ہو" in g_ryan_ur
+        g_alina_ur = build_instant_greeting_reply(bot_key="alina", character_name="Alina", gender="female", detected_language="ur", text="kkrh")
+        assert "کیا کر رہے ہو" in g_alina_ur
+
+
+def test_builtin_training_packs_and_spelling_tolerant_rag(db):
+    """Curated Alina & Ryan Roman Urdu packs seed idempotently, parse Boy/Girl turns, and match broken spellings."""
+    from app.services.training_service import (
+        parse_training_text,
+        retrieve_training_context,
+        seed_builtin_training_packs,
+    )
+
+    first = seed_builtin_training_packs(db)
+    assert first["created"] == 4
+    second = seed_builtin_training_packs(db)
+    assert second["created"] == 0 and second["updated"] == 0 and second["skipped"] == 4
+
+    # 1. Broken spelling / informal Roman Urdu matches exact curated examples (no chai spam)
+    res_alina_topic = retrieve_training_context(
+        db,
+        bot_key="alina",
+        query="Chalo koi topic start karo romantic and loving phir ham aci pa bat kara ga",
+        record_hits=False,
+    )
+    assert res_alina_topic.matched_example is not None
+    assert "chai" not in res_alina_topic.matched_example[1].lower()
+    assert "weekend" in res_alina_topic.matched_example[1].lower()
+
+    res_ryan_topic = retrieve_training_context(
+        db,
+        bot_key="ryan",
+        query="Chalo koi topic start karo romantic and loving phir ham aci pa bat kara ga",
+        record_hits=False,
+    )
+    assert res_ryan_topic.matched_example is not None
+    assert "chai" not in res_ryan_topic.matched_example[1].lower()
+    assert "chahogi" in res_ryan_topic.matched_example[1].lower()
+
+    # 2. SMS typo / mood matching
+    res_alina_mood = retrieve_training_context(db, bot_key="alina", query="mood off ha aaj", record_hits=False)
+    assert res_alina_mood.matched_example is not None
+    assert "tension" in res_alina_mood.matched_example[1].lower()
+
+    res_ryan_mood = retrieve_training_context(db, bot_key="ryan", query="mood off ha aaj", record_hits=False)
+    assert res_ryan_mood.matched_example is not None
+    assert "tension" in res_ryan_mood.matched_example[1].lower()
+
+    # 3. Boy/Girl multi-turn parser skips decorative headers and preserves speaker direction
+    sample_bf = (
+        "====================================\n"
+        "### CONVERSATION 02 | PERSONA: BOYFRIEND | TONE: PLAYFUL\n"
+        "Girl: Batao aaj main kaisi lag rahi hoon?\n"
+        "Boy: Mashallah zabardast lag rahi ho!\n"
+    )
+    parsed_bf = parse_training_text(sample_bf)
+    assert len(parsed_bf) == 1
+    assert parsed_bf[0].user_prompt == "Batao aaj main kaisi lag rahi hoon?"
+    assert parsed_bf[0].assistant_reply == "Mashallah zabardast lag rahi ho!"
+
+    sample_gf = (
+        "### CONVERSATION 01 | PERSONA: GIRLFRIEND | TONE: CARING\n"
+        "Boy: Yaar aaj bohot thak gaya hoon.\n"
+        "Girl: Abhi utho aur thoda rest karo!\n"
+    )
+    parsed_gf = parse_training_text(sample_gf)
+    assert len(parsed_gf) == 1
+    assert parsed_gf[0].user_prompt == "Yaar aaj bohot thak gaya hoon."
+    assert parsed_gf[0].assistant_reply == "Abhi utho aur thoda rest karo!"
 

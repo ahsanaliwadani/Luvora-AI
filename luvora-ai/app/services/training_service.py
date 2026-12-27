@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -11,6 +13,38 @@ from sqlalchemy.orm import Session
 
 from app.models.training import TrainingChunk, TrainingDocument
 from app.security.sanitize import strip_invisible_chars
+
+BUILTIN_TRAINING_DIR = Path(__file__).resolve().parent.parent / "data" / "training"
+BUILTIN_TRAINING_PACKS: tuple[dict[str, Any], ...] = (
+    {
+        "filename": "alina_style_rules.txt",
+        "title": "Alina Style & Spelling Tolerance Rules (Built-in)",
+        "bot_key": "alina",
+        "category": "style",
+        "priority": 10,
+    },
+    {
+        "filename": "ryan_style_rules.txt",
+        "title": "Ryan Style & Spelling Tolerance Rules (Built-in)",
+        "bot_key": "ryan",
+        "category": "style",
+        "priority": 10,
+    },
+    {
+        "filename": "alina_master_clean.txt",
+        "title": "Alina Master Roman Urdu Training Pack (Built-in)",
+        "bot_key": "alina",
+        "category": "dialogue",
+        "priority": 9,
+    },
+    {
+        "filename": "ryan_master_clean.txt",
+        "title": "Ryan Master Roman Urdu Training Pack (Built-in)",
+        "bot_key": "ryan",
+        "category": "dialogue",
+        "priority": 9,
+    },
+)
 
 VALID_TRAINING_BOTS = {"all", "alina", "ryan", "support"}
 VALID_TRAINING_CATEGORIES = {"dialogue", "style", "knowledge", "faq"}
@@ -23,14 +57,88 @@ _STOPWORDS = {
     "bhi", "toh", "woh", "yeh", "is", "it", "in", "on", "of", "to", "a", "an",
 }
 
+_DECORATIVE_LINE_RE = re.compile(r"^(?:={3,}|-{3,}|_{3,}|#{1,4}\s+.+)$")
+
+_ROMAN_URDU_CANON_MAP: dict[str, str] = {
+    "kasi": "kaisi",
+    "kasa": "kaise",
+    "kese": "kaise",
+    "kesy": "kaise",
+    "kia": "kya",
+    "ha": "hai",
+    "hy": "hai",
+    "hn": "haan",
+    "han": "haan",
+    "nhi": "nahi",
+    "nai": "nahi",
+    "nh": "nahi",
+    "thk": "theek",
+    "thik": "theek",
+    "bt": "baat",
+    "bat": "baat",
+    "kro": "karo",
+    "kr": "kar",
+    "rhi": "rahi",
+    "rha": "raha",
+    "rhy": "rahe",
+    "msla": "masla",
+    "sry": "sorry",
+    "rply": "reply",
+    "msg": "message",
+    "msgs": "messages",
+    "kdr": "kidhar",
+    "jan": "jaan",
+    "hun": "hoon",
+    "hu": "hoon",
+    "mrng": "morning",
+    "bht": "bohot",
+    "boht": "bohot",
+    "bohat": "bohot",
+    "bahut": "bohot",
+    "gya": "gaya",
+    "gyi": "gayi",
+    "hal": "haal",
+    "aoa": "salam",
+    "slm": "salam",
+    "slam": "salam",
+    "salaam": "salam",
+    "assalam": "salam",
+    "assalamualaikum": "salam",
+    "luv": "love",
+    "ms": "miss",
+    "thnx": "thanks",
+    "shkl": "shakal",
+    "aci": "achi",
+    "accha": "acha",
+    "axha": "acha",
+    "shi": "sahi",
+    "helo": "hello",
+    "hlo": "hello",
+    "hyy": "hey",
+    "heyy": "hey",
+    "clg": "college",
+    "kam": "kaam",
+    "bata": "baat",
+    "kara": "karen",
+}
+
+_SMS_PHRASE_EXPAND: dict[str, str] = {
+    "hru": "how are you kaise kaisi",
+    "kkrh": "kya kar rahe rahi ho",
+    "gm": "good morning",
+    "gn": "good night",
+    "tc": "take care",
+}
+
 _DIALOGUE_USER_RE = re.compile(
-    r"^(?:user|you|human|boy|girl|friend|q|question|prompt|input)\s*[:\-]\s*(.+)$",
+    r"^(?:user|you|human|friend|q|question|prompt|input)\s*[:\-]\s*(.+)$",
     re.IGNORECASE,
 )
 _DIALOGUE_BOT_RE = re.compile(
     r"^(?:alina|ryan|bot|assistant|ai|gf|bf|a|answer|reply|response|output)\s*[:\-]\s*(.+)$",
     re.IGNORECASE,
 )
+_GENDER_TURN_RE = re.compile(r"^(boy|girl)\s*[:\-]\s*(.+)$", re.IGNORECASE)
 
 
 @dataclass
@@ -86,14 +194,28 @@ def is_short_greeting(query: str) -> bool:
     return all(t in _SHORT_GREETING_TOKENS for t in tokens)
 
 
+def _canonicalize_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in _TOKEN_RE.findall((text or "").lower()):
+        if raw in _SMS_PHRASE_EXPAND:
+            out.extend(_SMS_PHRASE_EXPAND[raw].split())
+            out.append(raw)
+            continue
+        canon = _ROMAN_URDU_CANON_MAP.get(raw, raw)
+        if canon not in _STOPWORDS:
+            out.append(canon)
+        if raw != canon and raw not in _STOPWORDS:
+            out.append(raw)
+    return out
+
+
 def _extract_keywords(text: str) -> str:
-    tokens = [t.lower() for t in _TOKEN_RE.findall(text or "") if t.lower() not in _STOPWORDS]
-    deduped = list(dict.fromkeys(tokens))
-    return " ".join(deduped[:40])
+    deduped = list(dict.fromkeys(_canonicalize_tokens(text)))
+    return " ".join(deduped[:48])
 
 
 def parse_training_text(raw_text: str, *, max_chunk_chars: int = 380) -> list[ParsedChunk]:
-    """Parse uploaded .txt / .md / FAQ / Q&A / User-Bot dialogue files into crisp searchable chunks."""
+    """Parse uploaded .txt / .md / FAQ / Q&A / User-Bot / Boy-Girl dialogue files into crisp searchable chunks."""
     cleaned = strip_invisible_chars(raw_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not cleaned:
         return []
@@ -103,18 +225,39 @@ def parse_training_text(raw_text: str, *, max_chunk_chars: int = 380) -> list[Pa
     blocks = [b.strip() for b in re.split(r"\n\s*\n+", cleaned) if b.strip()]
 
     for block in blocks:
-        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        raw_lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not raw_lines:
+            continue
+
+        # Track PERSONA header hint for Boy:/Girl: alternating blocks
+        block_joined_upper = block.upper()
+        boy_is_user = "PERSONA: GIRLFRIEND" in block_joined_upper
+        lines = [ln for ln in raw_lines if not _DECORATIVE_LINE_RE.match(ln)]
         if not lines:
             continue
 
-        # 1. Detect multi-line User:/Bot: or Q:/A: dialogue block
+        # 1. Detect multi-line User:/Bot:, Q:/A:, or Boy:/Girl: dialogue block
         pairs: list[tuple[str, str]] = []
         pending_user = ""
         other_lines: list[str] = []
         for ln in lines:
             u_match = _DIALOGUE_USER_RE.match(ln)
             b_match = _DIALOGUE_BOT_RE.match(ln)
-            if u_match:
+            g_match = _GENDER_TURN_RE.match(ln)
+            if g_match:
+                role_label = g_match.group(1).lower()
+                turn_txt = g_match.group(2).strip()
+                is_user_turn = (role_label == "boy") if boy_is_user else (role_label == "girl")
+                if is_user_turn:
+                    if pending_user:
+                        other_lines.append(pending_user)
+                    pending_user = turn_txt
+                elif pending_user:
+                    pairs.append((pending_user, turn_txt))
+                    pending_user = ""
+                else:
+                    other_lines.append(turn_txt)
+            elif u_match:
                 if pending_user:
                     other_lines.append(pending_user)
                 pending_user = u_match.group(1).strip()
@@ -131,7 +274,6 @@ def parse_training_text(raw_text: str, *, max_chunk_chars: int = 380) -> list[Pa
                     other_lines.append(ln)
             else:
                 if pending_user and not b_match:
-                    # Append continuation to pending prompt only if short
                     if len(pending_user) < 120:
                         pending_user = f"{pending_user} {ln}".strip()
                         continue
@@ -306,32 +448,48 @@ def retrieve_training_context(
             TrainingDocument.bot_key.in_(allowed_bots),
         )
         .order_by(TrainingDocument.priority.desc(), TrainingChunk.chunk_index.asc())
-        .limit(800)
+        .limit(2500)
     ).all()
 
     if not rows:
         return RetrievedTraining()
 
     clean_q = strip_invisible_chars(query or "").strip().lower()
-    q_tokens = {t.lower() for t in _TOKEN_RE.findall(clean_q) if t.lower() not in _STOPWORDS}
+    canon_q_tokens = set(_canonicalize_tokens(clean_q))
     raw_q_tokens = {t.lower() for t in _TOKEN_RE.findall(clean_q)}
-    effective_tokens = q_tokens or raw_q_tokens
+    effective_tokens = canon_q_tokens or raw_q_tokens
+
+    # Canonicalize full query string for broken-spelling phrase matching (e.g. 'kasi ho jan' -> 'kaisi ho jaan')
+    canon_q_phrase = " ".join(
+        _ROMAN_URDU_CANON_MAP.get(t.lower(), t.lower()) for t in _TOKEN_RE.findall(clean_q)
+    )
 
     scored: list[tuple[float, TrainingChunk, TrainingDocument]] = []
     for chunk, doc in rows:
         c_tokens = set((chunk.keywords or "").split())
         if not c_tokens:
-            c_tokens = {t.lower() for t in _TOKEN_RE.findall(chunk.content.lower())}
+            c_tokens = set(_canonicalize_tokens(chunk.content.lower()))
 
         overlap = len(effective_tokens & c_tokens) if effective_tokens else 0
         score = float(overlap * 3.2)
 
         low_prompt = (chunk.user_prompt or "").lower()
         low_content = chunk.content.lower()
+        canon_prompt = (
+            " ".join(_ROMAN_URDU_CANON_MAP.get(t.lower(), t.lower()) for t in _TOKEN_RE.findall(low_prompt))
+            if low_prompt
+            else ""
+        )
 
-        # Strong phrase or trigger match
+        # Strong exact or spelling-normalized phrase match
         if clean_q and len(clean_q) >= 3:
-            if low_prompt and (clean_q in low_prompt or low_prompt in clean_q):
+            if low_prompt and (clean_q == low_prompt or (canon_q_phrase and canon_q_phrase == canon_prompt)):
+                score += 10.0
+            elif low_prompt and (
+                clean_q in low_prompt
+                or low_prompt in clean_q
+                or (canon_q_phrase and canon_prompt and (canon_q_phrase in canon_prompt or canon_prompt in canon_q_phrase))
+            ):
                 score += 6.5
             elif clean_q in low_content:
                 score += 4.5
@@ -340,7 +498,7 @@ def retrieve_training_context(
         if doc.bot_key == target_bot and target_bot != "all":
             score += 1.2
 
-        # Style docs apply softly even on short greetings without keyword hits
+        # Style docs apply softly even without keyword hits
         if score == 0 and doc.category == "style":
             score += 0.8 + (doc.priority * 0.1)
         elif score > 0:
@@ -416,3 +574,87 @@ def serialize_training_document(doc: TrainingDocument) -> dict[str, Any]:
         "created_at": doc.created_at.isoformat() if doc.created_at else None,
         "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
     }
+
+
+def seed_builtin_training_packs(db: Session, *, base_dir: Path | None = None) -> dict[str, int]:
+    """Idempotently load/sync curated Roman Urdu training packs from app/data/training without touching admin uploads."""
+    pack_dir = base_dir or BUILTIN_TRAINING_DIR
+    created = 0
+    updated = 0
+    skipped = 0
+    if not pack_dir.exists():
+        return {"created": 0, "updated": 0, "skipped": 0}
+
+    for meta in BUILTIN_TRAINING_PACKS:
+        file_path = pack_dir / str(meta["filename"])
+        if not file_path.is_file():
+            skipped += 1
+            continue
+        raw_text = file_path.read_text(encoding="utf-8")
+        digest = hashlib.sha1(raw_text.encode("utf-8")).hexdigest()[:12]
+        parsed = parse_training_text(raw_text)
+        if not parsed:
+            skipped += 1
+            continue
+        preview = strip_invisible_chars(raw_text)[:1200]
+        existing = db.scalar(
+            select(TrainingDocument)
+            .where(TrainingDocument.filename == str(meta["filename"]))
+            .order_by(TrainingDocument.created_at.asc())
+            .limit(1)
+        )
+        if existing is None:
+            create_training_document(
+                db,
+                title=str(meta["title"]),
+                filename=str(meta["filename"]),
+                raw_text=raw_text,
+                bot_key=str(meta["bot_key"]),
+                category=str(meta["category"]),
+                priority=int(meta["priority"]),
+                is_enabled=True,
+            )
+            created += 1
+            continue
+
+        existing_digest = hashlib.sha1((existing.raw_preview or "").encode("utf-8")).hexdigest()[:12]
+        expected_preview_digest = hashlib.sha1(preview.encode("utf-8")).hexdigest()[:12]
+        if (
+            existing.chunk_count == len(parsed)
+            and existing.file_size_bytes == len(raw_text.encode("utf-8", errors="ignore"))
+            and existing_digest == expected_preview_digest
+            and existing.bot_key == str(meta["bot_key"])
+            and existing.category == str(meta["category"])
+            and digest
+        ):
+            skipped += 1
+            continue
+
+        # Refresh built-in document chunks in place while keeping doc ID stable
+        for old_ch in list(existing.chunks):
+            db.delete(old_ch)
+        db.flush()
+        existing.title = str(meta["title"])
+        existing.bot_key = str(meta["bot_key"])
+        existing.category = str(meta["category"])
+        existing.priority = int(meta["priority"])
+        existing.file_size_bytes = len(raw_text.encode("utf-8", errors="ignore"))
+        existing.chunk_count = len(parsed)
+        existing.raw_preview = preview
+        for idx, ch in enumerate(parsed):
+            db.add(
+                TrainingChunk(
+                    document_id=existing.id,
+                    bot_key=str(meta["bot_key"]),
+                    chunk_index=idx,
+                    user_prompt=ch.user_prompt,
+                    assistant_reply=ch.assistant_reply,
+                    content=ch.content,
+                    keywords=ch.keywords,
+                    is_enabled=bool(existing.is_enabled),
+                )
+            )
+        db.flush()
+        updated += 1
+    return {"created": created, "updated": updated, "skipped": skipped}
+

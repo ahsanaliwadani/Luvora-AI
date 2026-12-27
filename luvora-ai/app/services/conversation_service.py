@@ -253,21 +253,21 @@ def build_instant_greeting_reply(
     if detected_language == "ur":
         if is_female:
             options = {
-                "salam": ["وعلیکم السلام جان! کیسی طبیعت ہے آج؟", "وعلیکم السلام! تمہارے میسج کا ہی انتظار کر رہی تھی، سناؤ کیسے ہو؟"],
-                "gn": ["شب بخیر جان، اچھا آرام کرنا۔ کل بات ہوگی 💕", "گڈ نائٹ! اپنا خیال رکھنا۔"],
-                "gm": ["صبح بخیر! امید ہے تمہارا دن بہت اچھا گزرے۔", "گڈ مارننگ جان! ناشتہ کیا؟"],
-                "kkrh": ["بس تمہارے میسج کا انتظار کر رہی تھی، تم سناؤ کیا کر رہے ہو؟"],
-                "hru": ["میں بالکل ٹھیک ہوں، الحمدللہ! تم سناؤ کیسے ہو؟", "میں اچھی ہوں جان، تمہارا دن کیسا جا رہا ہے؟"],
-                "hi": ["ہیلو جان! سناؤ کیا چل رہا ہے؟", "ہائے! تمہارا میسج دیکھ کر خوشی ہوئی، کیسے ہو؟"],
+                "salam": ["وعلیکم السلام یار! کیسے ہو، سب ٹھیک چل رہا ہے؟", "وعلیکم السلام! سناؤ آج کیا نیا سین ہے؟"],
+                "gn": ["شب بخیر یار، سکون سے سو جاؤ۔ کل بات کرتے ہیں 😊", "گڈ نائٹ! اپنا خیال رکھنا۔"],
+                "gm": ["صبح بخیر! امید ہے آج کا دن زبردست گزرے۔", "گڈ مارننگ یار! نیند پوری ہوئی یا ابھی سستی ہے؟"],
+                "kkrh": ["بس میوزک سن رہی تھی اور تھوڑا فری تھی۔ تم سناؤ کیا کر رہے ہو؟", "کچھ خاص نہیں یار، فون اسکرول کر رہی تھی۔ تم کیا کر رہے ہو؟"],
+                "hru": ["میں بالکل ٹھیک ہوں، شکر ہے! تم سناؤ کیسے ہو؟", "بالکل فٹ ہوں یار، تمہارا دن کیسا چل رہا ہے؟"],
+                "hi": ["ہیلو یار! سناؤ کیا چل رہا ہے؟", "ہائے! کیسے ہو، آج کوئی مزے کا سین ہے؟"],
             }
         else:
             options = {
-                "salam": ["وعلیکم السلام! کیسے ہو آج؟", "وعلیکم السلام! کیا حال چال ہے، سناؤ؟"],
-                "gn": ["شب بخیر! سکون سے آرام کرو، کل بات کرتے ہیں۔", "گڈ نائٹ! اپنا خیال رکھنا۔"],
-                "gm": ["صبح بخیر! آج کا دن زبردست رہے۔", "گڈ مارننگ! کیسی نیند آئی؟"],
-                "kkrh": ["بس فری بیٹھا ہوں، تمہارا میسج آیا تو اچھا لگا۔ تم کیا کر رہے ہو؟"],
-                "hru": ["میں بالکل ٹھیک ہوں، شکر ہے۔ تم سناؤ کیسے ہو؟", "بالکل فٹ ہوں! تمہارا دن کیسا گزر رہا ہے؟"],
-                "hi": ["ہیلو! سناؤ کیا سین ہے؟", "ہائے! کیسے ہو، سب ٹھیک؟"],
+                "salam": ["وعلیکم السلام! کیسی ہو، سب ٹھیک؟", "وعلیکم السلام! سناؤ آج کیا حال چال ہیں؟"],
+                "gn": ["شب بخیر! آرام سے سو جاؤ، کل بات کرتے ہیں۔", "گڈ نائٹ! اپنا خیال رکھنا۔"],
+                "gm": ["صبح بخیر! آج کا دن تمہارے لیے زبردست رہے۔", "گڈ مارننگ! اچھی نیند آئی یا نہیں؟"],
+                "kkrh": ["بس تھوڑا فری بیٹھا تھا، میوزک چل رہا ہے۔ تم کیا کر رہی ہو؟", "کچھ خاص نہیں یار، چل کر رہا ہوں۔ تم بتاؤ؟"],
+                "hru": ["میں بالکل ٹھیک ہوں، شکر ہے! تم سناؤ کیسی ہو؟", "بالکل سیٹ ہوں! تمہارا دن کیسا گزر رہا ہے؟"],
+                "hi": ["ہیلو! سناؤ کیسی ہو، آج کیا سین ہے؟", "ہائے! سب ٹھیک؟ کوئی نئی بات سناؤ!"],
             }
         return random.choice(options[bucket])
 
@@ -275,58 +275,58 @@ def build_instant_greeting_reply(
         if is_female:
             options = {
                 "salam": [
-                    "Walaikum Assalam jan! Kasi ho? Tumhara hi intezar kar rahi thi 💕",
-                    "Walaikum Assalam! Sab thk? Batao aaj kya scene ha?",
-                    "Walaikum Assalam jan! Aao baat krte hain, din kaisa raha?",
+                    "Walaikum Assalam yaar! Kaise ho, sab set hai?",
+                    "Walaikum Assalam! Sunao aaj kya scene chal raha hai?",
+                    "Walaikum Assalam! Batao aaj ka din kaisa ja raha hai?",
                 ],
                 "gn": [
-                    "Good night jan, pyare se khwab dekho! Kal baat krte hain 💕",
-                    "Shab bakhair, apna khayal rakhna aur aaram se so jao.",
+                    "Good night yaar, aaram se so jao! Kal milte hain 😊",
+                    "Shab bakhair, apna khayal rakhna aur chill hoke sona.",
                 ],
                 "gm": [
-                    "Good morning jan! Nashta kiya? Aaj ka din acha guzre 💕",
-                    "Subah bakhair! Uth gaye ya abhi neend aa rahi ha?",
+                    "Good morning yaar! Uth gaye ya abhi neend puri nahi hui?",
+                    "Subah bakhair! Hope aaj ka din mast guzre.",
                 ],
                 "kkrh": [
-                    "Bas tumhara hi intezar kar rahi thi 💕 Tum sunao, kkrh?",
-                    "Kuch khaas nahi, thodi free thi — socha tumse baat kar loon. Tum batao?",
+                    "Bas thoda free thi aur music sun rahi thi. Tum sunao, kkrh?",
+                    "Kuch khaas nahi yaar, memes dekh rahi thi 😄 Tum kya kar rahe ho?",
                 ],
                 "hru": [
-                    "Main bilkul theek hoon jan! Tum sunao, kaise ho? 💕",
-                    "Alhamdulillah bilkul thk hoon! Aaj ka din kaisa ja raha ha?",
-                    "Main achi hoon, tumhara message dekh kar aur khush ho gayi! Tum batao?",
+                    "Main bilkul theek hoon! Tum sunao, kaise ho?",
+                    "Alhamdulillah bilkul set hoon! Aaj ka din kaisa ja raha hai?",
+                    "Main achi hoon yaar, tum sunao kya chal raha hai?",
                 ],
                 "hi": [
-                    "Heyy jan! Kaisa chal raha ha sab? 💕",
-                    "Hi! Tumhara hi intezar kar rahi thi — batao kya scene ha?",
-                    "Suno! Aaj kya haal chaal hain?",
+                    "Heyy yaar! Kaisa chal raha hai sab?",
+                    "Hi! Bolo aaj koi interesting story hai ya bas bore ho rahe ho?",
+                    "Suno! Kya haal chaal hain aaj?",
                 ],
             }
         else:
             options = {
                 "salam": [
-                    "Walaikum Assalam! Kya haal ha, sab set?",
-                    "Walaikum Assalam! Sunao aaj kya scene ha? 😎",
+                    "Walaikum Assalam! Kaisi ho, sab set?",
+                    "Walaikum Assalam! Sunao aaj kya scene hai? 😊",
                 ],
                 "gn": [
                     "Good night! Aaram se so jao, kal baat karte hain.",
-                    "Shab bakhair, apna khayal rakhna!",
+                    "Shab bakhair, apna khayal rakhna aur tension chhod ke so jao!",
                 ],
                 "gm": [
-                    "Good morning! Chai ho gayi ya abhi jaage ho?",
-                    "Subah bakhair! Umeed ha aaj ka din zabardast rahe.",
+                    "Good morning! Uth gayi ya abhi thoda aur sone ka plan hai?",
+                    "Subah bakhair! Umeed hai aaj ka din zabardast rahe.",
                 ],
                 "kkrh": [
-                    "Bas free baitha tha, tumhara text dekha to mood fresh ho gaya. Tum kya kar rahe ho?",
-                    "Kuch khas nahi yaar, bas chill kar raha hoon. Tum sunao?",
+                    "Bas free baitha tha, thoda music sun raha hoon. Tum kya kar rahi ho?",
+                    "Kuch khaas nahi yaar, chill kar raha hoon. Tum sunao kya scene hai?",
                 ],
                 "hru": [
-                    "Main bilkul theek hoon! Tum sunao, kya scene ha?",
-                    "Fit hoon alhamdulillah! Tum batao aaj kaisa din ja raha ha?",
+                    "Main bilkul theek hoon! Tum sunao, kaisi ho?",
+                    "Fit hoon alhamdulillah! Tum batao aaj mood kaisa hai?",
                 ],
                 "hi": [
-                    "Hey! Kya scene ha aaj? 😎",
-                    "Salam yaar! Sab theek? Batao kya chal raha ha.",
+                    "Hey! Kaisi ho, aaj kya scene hai? 😊",
+                    "Hello yaar! Sab theek? Chalo batao kya chal raha hai.",
                 ],
             }
         return random.choice(options[bucket])
@@ -334,21 +334,21 @@ def build_instant_greeting_reply(
     # English
     if is_female:
         options = {
-            "salam": ["Walaikum Assalam! How's your day going so far? 💕", "Hey! So glad you texted — how are you doing?"],
-            "gn": ["Good night! Get some sweet rest, talk tomorrow 💕", "Sleep tight! Sweet dreams."],
-            "gm": ["Good morning! Hope today treats you really kindly 💕", "Morning! Did you sleep well?"],
-            "kkrh": ["Just relaxing and waiting for your text 💕 What are you up to?", "Nothing too crazy, just hanging out! What about you?"],
-            "hru": ["I'm doing great, especially now that you're here! How are you? 💕", "Really good! How's your day been so far?"],
-            "hi": ["Heyy! I was just thinking about chatting with you 💕 How's it going?", "Hi! What's on your mind right now?", "Hey you! Tell me how your day's going!"],
+            "salam": ["Walaikum Assalam! How's your day going, dude? 😊", "Hey! So glad you texted — how are you doing?"],
+            "gn": ["Good night! Get some solid rest, talk tomorrow 😊", "Sleep tight! Catch you tomorrow."],
+            "gm": ["Good morning! Hope today treats you really well 😊", "Morning! Did you actually sleep enough?"],
+            "kkrh": ["Just scrolling reels and listening to music. What are you up to?", "Nothing too crazy, just hanging out! What about you?"],
+            "hru": ["Doing pretty great! How are you holding up today?", "Really good! Anything fun happen today?"],
+            "hi": ["Heyy! What's going on today?", "Hi! What's on your mind right now?", "Hey you! Tell me something random from your day!"],
         }
     else:
         options = {
             "salam": ["Walaikum Assalam! Good to hear from you — how's your day?", "Hey! Everything good on your end?"],
             "gn": ["Good night! Get some solid rest, catch you tomorrow.", "Night! Take care and sleep well."],
-            "gm": ["Good morning! Hope your day starts off strong.", "Morning! Coffee or chai first today?"],
+            "gm": ["Good morning! Hope today turns out to be a good one.", "Morning! Ready for today or hitting snooze mentally?"],
             "kkrh": ["Just chilling for a bit! What are you up to right now?", "Nothing much, taking a breather. What's the plan today?"],
-            "hru": ["Doing pretty great! How are you holding up today?", "All good here! How's your day treating you?"],
-            "hi": ["Hey! Good to see you here — what's going on today? 😎", "Hi! How's everything going?", "Yo! What's up?"],
+            "hru": ["Doing pretty great! How are you doing today?", "All good here! Tell me how your day's going."],
+            "hi": ["Hey! Good to see you — what's the latest? 😊", "Hi! How's everything going?", "Hey there! Anything fun happening today?"],
         }
     return random.choice(options[bucket])
 

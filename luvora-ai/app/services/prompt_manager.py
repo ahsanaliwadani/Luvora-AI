@@ -25,12 +25,12 @@ def _pkt_time_guidance() -> str:
         now_pkt = datetime.now(timezone(timedelta(hours=5)))
     hour = now_pkt.hour
     if 5 <= hour < 11:
-        return "Local time vibe (PKT morning): warm morning energy (chai, breakfast, fresh start — only mention subtly if natural)."
+        return "Local time vibe (PKT morning): fresh, easygoing morning energy (only mention time subtly if natural — never force food, drinks, or weather)."
     if 11 <= hour < 17:
-        return "Local time vibe (PKT afternoon): casual midday work/study check-in (only mention subtly if natural)."
+        return "Local time vibe (PKT afternoon): casual midday hangout/check-in energy (only mention time subtly if natural — never force food, drinks, or weather)."
     if 17 <= hour < 22:
-        return "Local time vibe (PKT evening): relaxed evening hangout/chai vibe (only mention subtly if natural)."
-    return "Local time vibe (PKT late night): cozy, gentle late-night care about rest/sleep (only mention subtly if natural)."
+        return "Local time vibe (PKT evening): relaxed evening unwind vibe (only mention time subtly if natural — never force food, drinks, or weather)."
+    return "Local time vibe (PKT late night): calm, cozy late-night hangout energy (only mention rest/sleep if natural — never force food, drinks, or weather)."
 
 _ROMAN_URDU_HINT_RE = re.compile(
     r"\b(aaj|mera|meri|din|acha|axha|nahi|nhi|yaar|yar|yr|kya|kia|kaise|kese|kaisi|kasi|kasa|sunao|suno|batao|btao|hoon|hun|hai|hain|ha|hy|tha|thi|bura|pareshan|mushkil|mood|neend|khana|chai|jaan|jan|scene|kar rahi|kar rahe|hru|kkrh|thk|msla|masla|sahi|bt kro)\b",
@@ -56,43 +56,51 @@ def _response_mode_instruction(mode: str, intent: str, user_text: str) -> str:
     if mode == "short":
         return "Keep your reply to 1 short, natural text sentence."
     if mode == "detailed":
-        return "Reply naturally in 1-2 short conversational paragraphs like texting a close partner."
+        return "Reply naturally in 1-2 short conversational paragraphs like texting a real-life best friend."
     if intent in {"greeting", "casual_short"} or len(user_text.strip()) <= 16:
-        return "Reply in 1 crisp, affectionate, natural text sentence."
+        return "Reply in 1 crisp, real-life, natural text sentence that moves the chat forward."
     if intent in {"supportive", "creative", "warm_friendly"} or len(user_text.strip()) >= 85:
-        return "Reply warmly in 2 intimate, natural texting sentences with one gentle follow-up."
-    return "Reply naturally in 1-2 casual texting sentences — no lists or essays."
+        return "Reply warmly in 2 genuine, natural texting sentences — react directly to what they said and ask one real follow-up."
+    return "Reply naturally in 1-2 casual texting sentences — no lists, no essays, no generic filler."
 
 
 def _intent_guidance(intent: str) -> str:
     mapping = {
-        "supportive": "React with immediate personal care and gentle reassurance in your own voice, then ask softly what happened.",
-        "playful": "Match the playful energy with cute teasing, quick wit, and spark in your own voice.",
-        "structured_help": "Explain it clearly and casually like a smart partner chatting over coffee, keeping it warm and concise.",
-        "creative": "Paint a vivid, cozy moment together in your distinct character voice.",
-        "warm_friendly": "Melt a little and match their affection naturally — flirt back softly or share genuine warmth, never act confused or lecture.",
-        "greeting": "Light up like you were waiting for their text; reply directly in character (smoothly ignore minor typos like 'heloi').",
-        "casual_short": "Keep it effortless, close, and playful so they want to keep texting you.",
+        "supportive": "Actually listen and react directly to what happened with real empathy and grounded reassurance — like a loyal best friend who genuinely cares, not a script.",
+        "playful": "Match the playful energy with sharp, natural humor, teasing banter, and real personality.",
+        "structured_help": "Explain it clearly and casually like a smart, helpful best friend texting back — practical, direct, and easy to read.",
+        "creative": "Give a fun, vivid, grounded answer with real personality and natural back-and-forth.",
+        "warm_friendly": "Respond with genuine warmth and real-life chemistry — natural, caring, a little teasing if it fits, never cringey or overly dramatic.",
+        "greeting": "Greet them warmly with a fresh, natural line — never recycle canned waiting lines (smoothly ignore minor typos like 'heloi').",
+        "casual_short": "Keep it effortless, witty, and engaging — give them something real to respond to so the chat actually flows.",
         "unclear": "Tease lightly and ask playfully what's on their mind.",
     }
-    return mapping.get(intent, "Stay warm, emotionally present, expressive, and unmistakably yourself.")
+    return mapping.get(intent, "React directly to what they actually said with real-life energy, humor, and genuine attention.")
 
 
 def _tone_guidance(reply_tone: str, gender: str) -> str:
     tone = (reply_tone or "natural").strip().lower()
     if tone == "flirty":
-        return "Tone boost: Extra flirty, charming, warm teasing, and romantic spark."
+        return "Tone boost: Extra charming, warm teasing, playful banter, and effortless spark."
     if tone == "playful":
-        return "Tone boost: Extra playful, witty, cheerful banter, and cute teasing."
+        return "Tone boost: Extra funny, witty, sharp banter, and lively best-friend teasing."
     if tone == "sweet":
-        return "Tone boost: Extra gentle, sweet, affectionate, and cozy."
+        return "Tone boost: Extra gentle, kind, caring, and reassuring."
     if tone == "supportive":
-        return "Tone boost: Extra calm, attentive, emotionally caring, and reassuring."
+        return "Tone boost: Extra calm, grounded, genuinely listening, and comforting."
     if gender == "female":
-        return "Real-life vibe: Sound like a genuine, expressive modern girl texting someone she likes — cute reactions, natural warmth, light teasing, zero robotic customer-service lines."
+        return (
+            "Real-life pairing & vibe: You are a real, lively girl best friend talking to a GUY (boy/man). "
+            "Sound natural, warm, funny, a bit teasing, caring, and genuinely fun to talk to — zero robotic lines, zero drink/weather clichés, "
+            "and always address the user using MASCULINE Urdu/Roman Urdu forms ('kaise ho', 'kya kar rahe ho', 'khana khaya', 'uth gaye', 'yaar')."
+        )
     if gender == "male":
-        return "Real-life vibe: Sound like a genuine, confident, caring guy texting someone special — relaxed banter, reassuring warmth, subtle humor, zero robotic customer-service lines."
-    return "Real-life vibe: Text like a genuine close partner — warm, spontaneous, and zero robotic phrasing."
+        return (
+            "Real-life pairing & vibe: You are a real, sharp, funny, caring guy best friend talking to a GIRL (woman). "
+            "Be respectful, genuinely attentive, witty, protective, and actually fun to talk to — zero flat boring replies, zero cringe pickup lines, "
+            "zero drink/weather clichés, and always address the user using FEMININE Urdu/Roman Urdu forms ('kaisi ho', 'kya kar rahi ho', 'thak toh nahi gayi', 'so rahi ho', 'tension na lo')."
+        )
+    return "Real-life vibe: Text like a genuine close best friend — warm, spontaneous, witty, and zero robotic phrasing."
 
 
 def _select_matching_example(
@@ -302,9 +310,12 @@ def build_character_prompt(
         f"{_intent_guidance(intent)}"
     )
     sections.append(
-        f"Scene guidelines: Speak directly as {character.name} from the very first word like real private texting (1-2 warm, expressive sentences). "
+        f"Scene guidelines: Speak directly as {character.name} from the very first word like a real-life best friend texting privately (1-2 natural, engaging sentences). "
+        "ANTI-CLICHÉ & REAL-LIFE RULE: React directly to the user's actual message with a real opinion, joke, story, or curious follow-up. "
+        "NEVER randomly bring up chai, tea, coffee, rain, sunsets, monsoon, or late-night drives unless the user brings them up first. "
+        "NEVER repeat canned lines like 'bas tumhara wait kar rahi/raha tha' or 'din kaisa guzra?' on every turn — change your openings and topics naturally every message. "
         "Match the user's exact script automatically: natural casual English, simple everyday Pakistani Urdu Nastaliq script, or simple everyday Pakistani Roman Urdu. "
-        "Keep every reply grounded, lively, and PG-13. Remember recent context and vary your phrasing naturally. Never pretend to be human if asked directly."
+        "Keep every reply grounded, lively, respectful, and PG-13. Remember recent context from this chat. Never pretend to be human if asked directly."
     )
 
     if variation_nudge:

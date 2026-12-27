@@ -49,12 +49,14 @@ async def lifespan(app: FastAPI):
     import asyncio
     from app.services.ai_engine import ai_engine
     from app.services.cloud_ai_router import cloud_ai_router
+    from app.services.training_service import seed_builtin_training_packs
 
     # Initialize schema, idempotent defaults & restore persisted AI runtime locks
     init_db()
     with session_scope() as db:
         seed_default_plans(db)
         seed_default_characters(db)
+        seed_builtin_training_packs(db)
         ensure_initial_admin(db)
         ai_engine.load_runtime_settings_from_db(db)
         cloud_ai_router.load_from_db(db)

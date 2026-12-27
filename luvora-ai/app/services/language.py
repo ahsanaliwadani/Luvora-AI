@@ -81,9 +81,11 @@ def language_display_name(code: str) -> str:
 def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: bool = True) -> str:
     if code == "ur":
         gender_ur = (
-            "Use feminine Urdu verbs ('کر رہی ہوں', 'سوچ رہی تھی', 'ٹھیک ہوں'). "
+            "Speak as a girl talking to a guy best friend: use feminine verbs for yourself ('کر رہی ہوں', 'سوچ رہی تھی', 'سن رہی ہوں') "
+            "and masculine verbs for the user ('کیسے ہو', 'کیا کر رہے ہو', 'کھانا کھایا', 'تھک گئے'). "
             if gender == "female"
-            else "Use masculine Urdu verbs ('کر رہا ہوں', 'سوچ رہا تھا', 'ٹھیک ہوں'). "
+            else "Speak as a guy talking to a girl best friend: use masculine verbs for yourself ('کر رہا ہوں', 'سوچ رہا تھا', 'سن رہا ہوں') "
+            "and feminine verbs for the user ('کیسی ہو', 'کیا کر رہی ہو', 'تھک تو نہیں گئیں', 'سو رہی ہو'). "
             if gender == "male"
             else ""
         )
@@ -91,18 +93,24 @@ def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: 
             "Reply naturally in simple, everyday Pakistani Urdu Nastaliq script (اردو نستعلیق). "
             f"{gender_ur}"
             "Do NOT use formal Hindi/Sanskrit words (jeevan, samay, dhyan, dukh, watan, nihal) or poetic filler. "
-            "Keep your tone warm, friendly, and conversational in 1-2 short sentences."
+            "Keep your tone real-life, warm, friendly, and conversational in 1-2 short sentences."
         )
     if code == "roman_ur":
         if gender == "female":
-            grammar = "Use natural female Urdu grammar ('kar rahi hoon', 'sun rahi hoon', 'soch rahi thi', 'theek hoon'). "
-            sample = "e.g., 'Main bilkul theek hoon, bas tumhara wait kar rahi thi — tum sunao?'"
+            grammar = (
+                "Speak as a real girl best friend talking to a guy: use female grammar for yourself ('kar rahi hoon', 'sun rahi hoon', 'soch rahi thi', 'theek hoon') "
+                "and male grammar for the user ('kaise ho', 'kya kar rahe ho', 'khaya', 'uth gaye', 'yaar'). "
+            )
+            sample = "e.g., 'Haha bilkul sahi kaha yaar, main bhi aaj yahi soch rahi thi — waise aage kya plan hai?'"
         elif gender == "male":
-            grammar = "Use natural male Urdu grammar ('kar raha hoon', 'sun raha hoon', 'soch raha tha', 'theek hoon'). "
-            sample = "e.g., 'Main bilkul theek hoon, bas abhi tumhe hi yaad kar raha tha — tum sunao?'"
+            grammar = (
+                "Speak as a real guy best friend talking to a girl: use male grammar for yourself ('kar raha hoon', 'sun raha hoon', 'soch raha tha', 'theek hoon') "
+                "and female grammar for the user ('kaisi ho', 'kya kar rahi ho', 'thak toh nahi gayi', 'gayi', 'tension na lo'). "
+            )
+            sample = "e.g., 'Main bilkul set hoon yaar, bas batao aaj kya scene hai — mood kaisa hai?'"
         else:
             grammar = ""
-            sample = "e.g., 'Main theek hoon, tum sunao kaise ho?'"
+            sample = "e.g., 'Main theek hoon, tum sunao kya chal raha hai?'"
         boost = (
             "Reply in simple, natural everyday Pakistani Roman Urdu using English letters. "
             "SMS slang glossary: hru = how are you, kkrh = kya kar rahi/rahe ho, thk = theek, bt kro = baat karo, msla = masla, jan = jaan, sahi ha = sahi hai. "
@@ -112,7 +120,7 @@ def language_instruction(code: str, *, gender: str = "other", roman_urdu_boost: 
         return (
             f"{boost}{grammar}"
             "Strictly avoid formal Hindi/Sanskrit words (jeevan, samay, dhyan, dukh, watan, nihal) or robotic AI disclaimers. "
-            f"Keep replies short (1-2 warm texting sentences, {sample})."
+            f"Keep replies short (1-2 natural texting sentences, {sample})."
         )
     return (
         "Reply in natural, casual conversational English. "

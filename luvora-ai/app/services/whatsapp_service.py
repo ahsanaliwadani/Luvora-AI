@@ -533,7 +533,7 @@ async def handle_whatsapp_incoming(
         return {
             "ok": True,
             "action": "switch_alina",
-            "reply": await _reply("Hey! Main Alina hoon 💕 So happy you're here — batao aaj kaisa din tha? (English, Urdu ya Roman Urdu mein baat kar sakte ho!)"),
+            "reply": await _reply("Hey! Main Alina hoon 😊 Kaise ho yaar? Batao aaj kya scene chal raha hai — English, Urdu ya Roman Urdu kisi mein bhi baat karo!"),
         }
     if low in {"2", "ryan", "/ryan"}:
         _set_pref(db, user.id, _WA_BOT_PREF_KEY, "ryan")
@@ -541,7 +541,7 @@ async def handle_whatsapp_incoming(
         return {
             "ok": True,
             "action": "switch_ryan",
-            "reply": await _reply("Hey! Ryan here 😎 Glad you stopped by — kya scene hai aaj? Chat in English, Urdu, or Roman Urdu anytime!"),
+            "reply": await _reply("Hey! Main Ryan hoon 😊 Kaisi ho? Chalo batao aaj kya scene hai — English, Urdu ya Roman Urdu mein aram se baat karo!"),
         }
 
     # 4) Plans & Payment details

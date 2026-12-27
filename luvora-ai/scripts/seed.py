@@ -9,6 +9,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from app.database import init_db, session_scope
 from app.services.character_service import seed_default_characters
+from app.services.training_service import seed_builtin_training_packs
 from app.services.usage_service import seed_default_plans
 
 
@@ -17,7 +18,11 @@ def main() -> None:
     with session_scope() as db:
         plans = seed_default_plans(db)
         chars = seed_default_characters(db)
-    print(f"Seed complete. Plans added: {plans}, Characters added: {chars}")
+        packs = seed_builtin_training_packs(db)
+    print(
+        f"Seed complete. Plans added: {plans}, Characters added: {chars}, "
+        f"Training packs created/updated/skipped: {packs['created']}/{packs['updated']}/{packs['skipped']}"
+    )
 
 
 if __name__ == "__main__":
