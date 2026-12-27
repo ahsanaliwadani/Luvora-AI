@@ -887,18 +887,21 @@ def test_admin_unlimited_and_delete_controls(client, db):
     from app.services.whatsapp_service import get_or_register_whatsapp_user
 
     seed_default_plans(db)
+    db.commit()
     csrf = _bootstrap_admin(client)
 
     tg_user, _ = get_or_register_telegram_user(
         db, telegram_user_id=880011, chat_id=880011, first_name="Bilal", username="bilal_test", bot_key="alina"
     )
     wa_user, _ = get_or_register_whatsapp_user(db, whatsapp_phone="923009998877@c.us", push_name="Sana Delete")
+    tg_user_id = tg_user.id
+    wa_user_id = wa_user.id
     db.commit()
 
     # 1. Grant lifetime Unlimited Access (CSRF enforced)
-    assert client.post(f"/api/admin/users/{tg_user.id}/unlimited", json={"enabled": True}).status_code == 403
+    assert client.post(f"/api/admin/users/{tg_user_id}/unlimited", json={"enabled": True}).status_code == 403
     grant_resp = client.post(
-        f"/api/admin/users/{tg_user.id}/unlimited",
+        f"/api/admin/users/{tg_user_id}/unlimited",
         json={"enabled": True},
         headers=csrf,
     )
@@ -911,7 +914,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     sub = db.get(Subscription, grant_resp.json()["subscription_id"])
     assert sub is not None and sub.expires_at is None
 
-    allowed, _, limit, active_plan = check_daily_quota(db, tg_user.id)
+    allowed, _, limit, active_plan = check_daily_quota(db, tg_user_id)
     assert allowed is True
     assert limit == 999999
     assert active_plan.code == "unlimited"
@@ -919,13 +922,13 @@ def test_admin_unlimited_and_delete_controls(client, db):
 
     users_list = client.get("/api/admin/users?channel=telegram", headers=csrf)
     assert users_list.status_code == 200
-    bilal_row = next(u for u in users_list.json()["items"] if u["id"] == tg_user.id)
+    bilal_row = next(u for u in users_list.json()["items"] if u["id"] == tg_user_id)
     assert bilal_row["is_unlimited"] is True
     assert bilal_row["daily_limit"] == 999999
 
     # 2. Revoke Unlimited Access -> returns to free plan
     revoke_resp = client.post(
-        f"/api/admin/users/{tg_user.id}/unlimited",
+        f"/api/admin/users/{tg_user_id}/unlimited",
         json={"enabled": False},
         headers=csrf,
     )
@@ -933,70 +936,76 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert revoke_resp.json()["is_unlimited"] is False
     assert revoke_resp.json()["plan_code"] == "free"
 
-    # 3. Delete payment order (404 on repeat)
+    # 3. Create sample orders and tickets, capturing plain string IDs before deleting
     order1 = SubscriptionOrder(
-        user_id=tg_user.id,
+        user_id=tg_user_id,
         plan_code="premium",
         payment_method="easypaisa",
         payment_reference="TRX-DEL-01",
         status="pending",
     )
     order2 = SubscriptionOrder(
-        user_id=wa_user.id,
+        user_id=wa_user_id,
         plan_code="vip",
         payment_method="jazzcash",
         payment_reference="TRX-CASCADE-02",
         status="approved",
     )
     ticket1 = SupportTicket(
-        user_id=tg_user.id,
+        user_id=tg_user_id,
         subject="Help",
         message="Need support please",
         status="open",
     )
     ticket2 = SupportTicket(
-        user_id=wa_user.id,
+        user_id=wa_user_id,
         subject="Cascade Ticket",
         message="Should be deleted with user",
         status="open",
     )
     db.add_all([order1, order2, ticket1, ticket2])
+    db.flush()
+    order1_id = order1.id
+    order2_id = order2.id
+    ticket1_id = ticket1.id
+    ticket2_id = ticket2.id
     db.commit()
 
-    del_order = client.delete(f"/api/admin/billing/orders/{order1.id}", headers=csrf)
+    # Delete payment order (404 on repeat)
+    del_order = client.delete(f"/api/admin/billing/orders/{order1_id}", headers=csrf)
     assert del_order.status_code == 200
     assert del_order.json()["status"] == "deleted"
     db.expire_all()
-    assert db.get(SubscriptionOrder, order1.id) is None
+    assert db.get(SubscriptionOrder, order1_id) is None
     db.commit()
-    assert client.delete(f"/api/admin/billing/orders/{order1.id}", headers=csrf).status_code == 404
+    assert client.delete(f"/api/admin/billing/orders/{order1_id}", headers=csrf).status_code == 404
 
     # 4. Delete support ticket (404 on repeat)
-    del_ticket = client.delete(f"/api/admin/support/tickets/{ticket1.id}", headers=csrf)
+    del_ticket = client.delete(f"/api/admin/support/tickets/{ticket1_id}", headers=csrf)
     assert del_ticket.status_code == 200
     assert del_ticket.json()["status"] == "deleted"
     db.expire_all()
-    assert db.get(SupportTicket, ticket1.id) is None
+    assert db.get(SupportTicket, ticket1_id) is None
     db.commit()
-    assert client.delete(f"/api/admin/support/tickets/{ticket1.id}", headers=csrf).status_code == 404
+    assert client.delete(f"/api/admin/support/tickets/{ticket1_id}", headers=csrf).status_code == 404
 
     # 5. Delete user permanently (cascades orders/tickets/accounts)
-    del_user = client.delete(f"/api/admin/users/{wa_user.id}", headers=csrf)
+    del_user = client.delete(f"/api/admin/users/{wa_user_id}", headers=csrf)
     assert del_user.status_code == 200
     assert del_user.json()["status"] == "deleted"
     db.expire_all()
-    assert db.get(User, wa_user.id) is None
-    assert db.get(SubscriptionOrder, order2.id) is None
-    assert db.get(SupportTicket, ticket2.id) is None
+    assert db.get(User, wa_user_id) is None
+    assert db.get(SubscriptionOrder, order2_id) is None
+    assert db.get(SupportTicket, ticket2_id) is None
     db.commit()
-    assert client.delete(f"/api/admin/users/{wa_user.id}", headers=csrf).status_code == 404
+    assert client.delete(f"/api/admin/users/{wa_user_id}", headers=csrf).status_code == 404
 
     # Also verify telegram user delete cascades TelegramAccount cleanly
-    assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user.id).count() >= 1
+    assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user_id).count() >= 1
     db.commit()
-    assert client.delete(f"/api/admin/users/{tg_user.id}", headers=csrf).status_code == 200
+    assert client.delete(f"/api/admin/users/{tg_user_id}", headers=csrf).status_code == 200
     db.expire_all()
-    assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user.id).count() == 0
+    assert db.query(TelegramAccount).filter(TelegramAccount.user_id == tg_user_id).count() == 0
 
     # 6. Audit trail recorded all actions
     actions = {a.action for a in db.query(AuditLog).all()}
