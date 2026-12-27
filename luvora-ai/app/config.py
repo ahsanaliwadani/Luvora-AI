@@ -88,7 +88,8 @@ class Settings(BaseSettings):
     waha_session: str = "default"
     waha_api_key: str = ""
     waha_webhook_secret: str = ""
-    waha_rate_limit_per_user_per_minute: int = Field(default=15, ge=1, le=60)
+    waha_rate_limit_per_user_per_minute: int = Field(default=12, ge=1, le=60)
+    waha_global_rate_limit_per_minute: int = Field(default=30, ge=1, le=180)
 
     # Context & Memory
     context_max_messages: int = Field(default=10, ge=2, le=40)

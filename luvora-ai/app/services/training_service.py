@@ -21,30 +21,31 @@ BUILTIN_TRAINING_PACKS: tuple[dict[str, Any], ...] = (
         "title": "Alina Style & Spelling Tolerance Rules (Built-in)",
         "bot_key": "alina",
         "category": "style",
-        "priority": 10,
+        "priority": 7,
     },
     {
         "filename": "ryan_style_rules.txt",
         "title": "Ryan Style & Spelling Tolerance Rules (Built-in)",
         "bot_key": "ryan",
         "category": "style",
-        "priority": 10,
+        "priority": 7,
     },
     {
         "filename": "alina_master_clean.txt",
         "title": "Alina Master Roman Urdu Training Pack (Built-in)",
         "bot_key": "alina",
         "category": "dialogue",
-        "priority": 9,
+        "priority": 6,
     },
     {
         "filename": "ryan_master_clean.txt",
         "title": "Ryan Master Roman Urdu Training Pack (Built-in)",
         "bot_key": "ryan",
         "category": "dialogue",
-        "priority": 9,
+        "priority": 6,
     },
 )
+_BUILTIN_FILENAMES: frozenset[str] = frozenset(str(p["filename"]) for p in BUILTIN_TRAINING_PACKS)
 
 VALID_TRAINING_BOTS = {"all", "alina", "ryan", "support"}
 VALID_TRAINING_CATEGORIES = {"dialogue", "style", "knowledge", "faq"}
@@ -503,6 +504,9 @@ def retrieve_training_context(
             score += 0.8 + (doc.priority * 0.1)
         elif score > 0:
             score += doc.priority * 0.35
+            # Admin-uploaded custom training files always take precedence over built-in starter packs
+            if doc.filename not in _BUILTIN_FILENAMES:
+                score += 4.0
             if doc.category == "dialogue" and chunk.user_prompt and chunk.assistant_reply:
                 score += 1.0
             elif target_bot == "support" and doc.category == "faq":
@@ -625,6 +629,7 @@ def seed_builtin_training_packs(db: Session, *, base_dir: Path | None = None) ->
             and existing_digest == expected_preview_digest
             and existing.bot_key == str(meta["bot_key"])
             and existing.category == str(meta["category"])
+            and existing.priority == int(meta["priority"])
             and digest
         ):
             skipped += 1

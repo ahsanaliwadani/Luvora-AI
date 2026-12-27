@@ -280,8 +280,14 @@ async function startSocket() {
         !jid ||
         jid.endsWith("@g.us") ||
         jid.endsWith("@newsletter") ||
+        jid.endsWith("@broadcast") ||
         jid === "status@broadcast",
       getMessage: async () => undefined,
+    });
+
+    // Explicitly ignore all incoming WhatsApp call events (anti-ban safety)
+    nextSock.ev.on("call", () => {
+      console.log("[WA-Bridge] Ignored incoming call event");
     });
 
     sock = nextSock;
@@ -340,6 +346,7 @@ async function startSocket() {
           !rawRemoteJid ||
           rawRemoteJid.endsWith("@g.us") ||
           rawRemoteJid.endsWith("@newsletter") ||
+          rawRemoteJid.endsWith("@broadcast") ||
           rawRemoteJid === "status@broadcast"
         ) {
           continue;
@@ -486,15 +493,56 @@ async function handleQrRequest(req, res) {
 app.get("/api/:session/auth/qr", requireApiKey, handleQrRequest);
 app.get("/api/sessions/:session/auth/qr", requireApiKey, handleQrRequest);
 
+// Anti-ban outgoing sliding window rate limiters (max 12/min per user, 30/min global)
+const MAX_PER_USER_PER_MIN = Number(process.env.WAHA_RATE_LIMIT_PER_USER_PER_MINUTE || 12);
+const MAX_GLOBAL_PER_MIN = Number(process.env.WAHA_GLOBAL_RATE_LIMIT_PER_MINUTE || 30);
+const userSendTimestamps = new Map();
+const globalSendTimestamps = [];
+
+function allowOutgoingSend(jid) {
+  const now = Date.now();
+  const cutoff = now - 60 * 1000;
+  while (globalSendTimestamps.length && globalSendTimestamps[0] < cutoff) {
+    globalSendTimestamps.shift();
+  }
+  if (globalSendTimestamps.length >= Math.max(1, MAX_GLOBAL_PER_MIN)) {
+    return false;
+  }
+  const bucket = userSendTimestamps.get(jid) || [];
+  while (bucket.length && bucket[0] < cutoff) {
+    bucket.shift();
+  }
+  if (bucket.length >= Math.max(1, MAX_PER_USER_PER_MIN)) {
+    userSendTimestamps.set(jid, bucket);
+    return false;
+  }
+  bucket.push(now);
+  userSendTimestamps.set(jid, bucket);
+  globalSendTimestamps.push(now);
+  return true;
+}
+
 app.post("/api/sendText", requireApiKey, async (req, res) => {
   const jid = normalizeJid(req.body && req.body.chatId);
   const text = String((req.body && req.body.text) || "").slice(0, 4000);
   if (!jid || !text) {
     return res.status(400).json({ error: "chatId and text are required." });
   }
+  if (
+    jid.endsWith("@g.us") ||
+    jid.endsWith("@newsletter") ||
+    jid.endsWith("@broadcast") ||
+    jid === "status@broadcast"
+  ) {
+    return res.json({ ok: true, ignored: "group_or_status" });
+  }
   if (!sock || sessionStatus !== "WORKING") {
     console.warn(`[WA-Bridge] sendText refused (status=${sessionStatus}) to=${maskJid(jid)}`);
     return res.status(503).json({ error: `WhatsApp session not connected (${sessionStatus}).` });
+  }
+  if (!allowOutgoingSend(jid)) {
+    console.warn(`[WA-Bridge] Anti-ban rate limit hit for to=${maskJid(jid)}`);
+    return res.status(429).json({ error: "Anti-ban rate limit exceeded. Please slow down." });
   }
   try {
     const sent = await sock.sendMessage(jid, { text });

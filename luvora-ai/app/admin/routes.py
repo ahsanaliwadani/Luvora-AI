@@ -1953,7 +1953,8 @@ async def admin_telegram_broadcast(
             else:
                 wa_failed += 1
                 failed += 1
-            await asyncio.sleep(0.15)  # gentle pacing for WhatsApp anti-ban
+            import random
+            await asyncio.sleep(random.uniform(0.5, 1.5))  # random jitter for WhatsApp anti-ban
         per_bot_results["whatsapp"] = {"sent": wa_sent, "failed": wa_failed}
 
     write_audit_log(

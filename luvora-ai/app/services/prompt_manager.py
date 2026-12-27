@@ -81,7 +81,7 @@ def _intent_guidance(intent: str) -> str:
 def _tone_guidance(reply_tone: str, gender: str) -> str:
     tone = (reply_tone or "natural").strip().lower()
     if tone == "flirty":
-        return "Tone boost: Extra charming, warm teasing, playful banter, and effortless spark."
+        return "Tone boost: Extra flirty, charming, warm teasing, playful banter, and effortless spark."
     if tone == "playful":
         return "Tone boost: Extra funny, witty, sharp banter, and lively best-friend teasing."
     if tone == "sweet":

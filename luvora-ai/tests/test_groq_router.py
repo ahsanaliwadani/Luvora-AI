@@ -61,6 +61,8 @@ def _reset_groq_router():
     cloud_ai_router.total_429 = 0
     cloud_ai_router.total_ollama_fallbacks = 0
     _WA_RATE_BUCKETS.clear()
+    from app.services.whatsapp_service import _WA_GLOBAL_RATE_BUCKET
+    _WA_GLOBAL_RATE_BUCKET.clear()
     yield
     cloud_ai_router.configure(
         keys=saved_keys,
@@ -669,4 +671,72 @@ def test_builtin_training_packs_and_spelling_tolerant_rag(db):
     assert len(parsed_gf) == 1
     assert parsed_gf[0].user_prompt == "Yaar aaj bohot thak gaya hoon."
     assert parsed_gf[0].assistant_reply == "Abhi utho aur thoda rest karo!"
+
+
+def test_whatsapp_antiban_typing_rate_and_event_guards(db, monkeypatch):
+    """Verify WhatsApp anti-ban: 1.5s–3.0s typing delay sequence, 12/min per-user & global limits, and ignore rules."""
+    from app.config import Settings
+    from app.services import whatsapp_service as ws
+
+    assert Settings(_env_file=None).waha_rate_limit_per_user_per_minute == 12
+    assert Settings(_env_file=None).waha_global_rate_limit_per_minute == 30
+
+    # 1. Typing delay scales proportionally and clamps strictly to [1.5, 3.0]
+    short_d = ws.compute_typing_delay_seconds("Hi")
+    long_d = ws.compute_typing_delay_seconds("x" * 500)
+    assert 1.5 <= short_d <= 3.0
+    assert 1.5 <= long_d <= 3.0
+    assert long_d >= short_d
+
+    # 2. send_humanized_wa_reply calls startTyping -> sleep(1.5..3.0) -> stopTyping -> sendText
+    events: list[tuple] = []
+
+    async def fake_typing(chat_id, active):
+        events.append(("typing", active))
+
+    async def fake_sleep(secs):
+        events.append(("sleep", secs))
+
+    async def fake_send(chat_id, text):
+        events.append(("send", text))
+        return True
+
+    monkeypatch.setattr(ws, "waha_set_typing", fake_typing)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(ws, "waha_send_text", fake_send)
+
+    ok = asyncio.run(ws.send_humanized_wa_reply("923001112223@c.us", "Hey! Bilkul theek hoon yaar, sunao?"))
+    assert ok is True
+    assert events[0] == ("typing", True)
+    assert events[1][0] == "sleep" and 1.5 <= events[1][1] <= 3.0
+    assert events[2] == ("typing", False)
+    assert events[3][0] == "send"
+
+    # 3. Ignore self-messages, groups, statuses, and call events strictly
+    for bad_payload, expected_reason in (
+        ({"event": "message", "payload": {"from": "923001112223@c.us", "fromMe": True, "body": "hi"}}, "from_me"),
+        ({"event": "message", "payload": {"from": "923001112223@c.us", "key": {"fromMe": True}, "body": "hi"}}, "from_me"),
+        ({"event": "message", "payload": {"from": "123456@g.us", "fromMe": False, "body": "hi"}}, "group_or_status"),
+        ({"event": "message", "payload": {"from": "status@broadcast", "fromMe": False, "body": "hi"}}, "group_or_status"),
+        ({"event": "call.received", "payload": {"from": "923001112223@c.us"}}, "event:call.received"),
+        ({"event": "message", "payload": {"from": "923001112223@c.us", "type": "call_log", "body": ""}}, "non_chat_type:call_log"),
+    ):
+        res = asyncio.run(ws.handle_whatsapp_incoming(db, None, bad_payload, send_reply=False))
+        assert res.get("ignored") == expected_reason
+
+    # 4. Per-user 12/min limit & global limit enforced
+    ws._WA_RATE_BUCKETS.clear()
+    ws._WA_GLOBAL_RATE_BUCKET.clear()
+    for _ in range(12):
+        assert ws._wa_rate_allowed("923001112223@c.us", 12, 30) is True
+    assert ws._wa_rate_allowed("923001112223@c.us", 12, 30) is False
+    # Different user still allowed under global limit
+    assert ws._wa_rate_allowed("923009998887@c.us", 12, 30) is True
+    # Fill remaining global cap to 30
+    ws._WA_RATE_BUCKETS.clear()
+    ws._WA_GLOBAL_RATE_BUCKET.clear()
+    for i in range(30):
+        assert ws._wa_rate_allowed(f"9230000000{i:02d}@c.us", 12, 30) is True
+    assert ws._wa_rate_allowed("923009999999@c.us", 12, 30) is False
+
 

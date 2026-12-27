@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import secrets
 import time
@@ -54,8 +55,9 @@ def _spawn_bg(coro: Any) -> None:
     task.add_done_callback(_BG_TASKS.discard)
 
 
-# Anti-ban per-user sliding window limiter (default: max 15 replies/min per WhatsApp user)
+# Anti-ban sliding window rate limiters (default: max 12 replies/min per user, 30 replies/min global)
 _WA_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+_WA_GLOBAL_RATE_BUCKET: deque[float] = deque()
 
 _LINK_CODE_PREF_KEY = "wa_link_code"
 _WA_BOT_PREF_KEY = "wa_active_bot"
@@ -74,16 +76,47 @@ def _normalize_wa_phone(raw: str) -> str:
     return f"{digits}@c.us" if digits else ""
 
 
-def _wa_rate_allowed(phone: str, limit_per_min: int) -> bool:
+def _wa_rate_allowed(phone: str, limit_per_min: int, global_limit_per_min: int = 30) -> bool:
+    """Enforce both per-user (default 12/min) and global (default 30/min) anti-ban outgoing limits."""
     now = time.monotonic()
-    bucket = _WA_RATE_BUCKETS[phone]
     cutoff = now - 60.0
+
+    # Global outgoing limit check
+    while _WA_GLOBAL_RATE_BUCKET and _WA_GLOBAL_RATE_BUCKET[0] < cutoff:
+        _WA_GLOBAL_RATE_BUCKET.popleft()
+    if len(_WA_GLOBAL_RATE_BUCKET) >= max(1, global_limit_per_min):
+        return False
+
+    # Per-user limit check
+    bucket = _WA_RATE_BUCKETS[phone]
     while bucket and bucket[0] < cutoff:
         bucket.popleft()
     if len(bucket) >= max(1, limit_per_min):
         return False
+
     bucket.append(now)
+    _WA_GLOBAL_RATE_BUCKET.append(now)
     return True
+
+
+def compute_typing_delay_seconds(text: str) -> float:
+    """Natural human typing delay clamped to 1.5s–3.0s, proportional to reply length with slight jitter."""
+    length = len((text or "").strip())
+    # Map 0..180 chars smoothly onto 1.5s..2.85s + tiny human jitter
+    base = 1.5 + min(1.35, (length / 180.0) * 1.35)
+    jitter = random.uniform(-0.12, 0.15)
+    return round(max(1.5, min(3.0, base + jitter)), 2)
+
+
+async def send_humanized_wa_reply(chat_id: str, text: str) -> bool:
+    """Show typing indicator for 1.5s–3.0s (proportional to length), stopTyping, then send the message."""
+    delay = compute_typing_delay_seconds(text)
+    await waha_set_typing(chat_id, True)
+    try:
+        await asyncio.sleep(delay)
+    finally:
+        await waha_set_typing(chat_id, False)
+    return await waha_send_text(chat_id, text)
 
 
 def _waha_headers() -> dict[str, str]:
@@ -446,14 +479,19 @@ async def handle_whatsapp_incoming(
     if not isinstance(msg, dict):
         return {"ok": True, "ignored": "invalid_payload"}
 
-    if bool(msg.get("fromMe")):
+    if bool(msg.get("fromMe")) or (isinstance(msg.get("key"), dict) and bool(msg["key"].get("fromMe"))):
         return {"ok": True, "ignored": "from_me"}
 
-    raw_from = str(msg.get("from") or "").strip()
+    msg_type = str(msg.get("type") or "").strip().lower()
+    if msg_type in {"call", "call_log", "protocol", "reaction", "revoked", "gp2", "notification_template"} or msg.get("call"):
+        return {"ok": True, "ignored": f"non_chat_type:{msg_type or 'call'}"}
+
+    raw_from = str(msg.get("from") or "").strip().lower()
     if (
         not raw_from
         or raw_from.endswith("@g.us")
         or raw_from.endswith("@newsletter")
+        or raw_from.endswith("@broadcast")
         or raw_from == "status@broadcast"
     ):
         return {"ok": True, "ignored": "group_or_status"}
@@ -463,7 +501,8 @@ async def handle_whatsapp_incoming(
         return {"ok": True, "ignored": "invalid_phone"}
 
     settings = get_settings()
-    if not _wa_rate_allowed(norm_phone, settings.waha_rate_limit_per_user_per_minute):
+    global_limit = int(getattr(settings, "waha_global_rate_limit_per_minute", 30) or 30)
+    if not _wa_rate_allowed(norm_phone, settings.waha_rate_limit_per_user_per_minute, global_limit):
         return {"ok": True, "ignored": "rate_limited"}
 
     raw_text = strip_invisible_chars(str(msg.get("body") or msg.get("caption") or msg.get("text") or "")).strip()
@@ -479,9 +518,12 @@ async def handle_whatsapp_incoming(
 
     last_sent = {"ok": False}
 
-    async def _reply(text: str) -> str:
+    async def _reply(text: str, *, humanized: bool = False) -> str:
         if send_reply:
-            last_sent["ok"] = await waha_send_text(norm_phone, text)
+            if humanized:
+                last_sent["ok"] = await send_humanized_wa_reply(norm_phone, text)
+            else:
+                last_sent["ok"] = await waha_send_text(norm_phone, text)
             if not last_sent["ok"]:
                 logger.warning("Failed to deliver WhatsApp reply to %s (len=%d)", norm_phone[-12:], len(text or ""))
         return text
@@ -637,7 +679,7 @@ async def handle_whatsapp_incoming(
             conv.message_count += 2
             record_usage(db, user_id=user.id, succeeded=True, latency_ms=1, tokens_estimated=estimate_tokens(raw_text) + estimate_tokens(instant_text))
             db.commit()
-        reply_out = await _reply(instant_text)
+        reply_out = await _reply(instant_text, humanized=True)
         return {
             "ok": True,
             "action": "chat",
@@ -648,27 +690,18 @@ async def handle_whatsapp_incoming(
             "reply": reply_out,
         }
 
-    # 10) Natural AI companion chat with non-blocking typing indicator
-    if send_reply:
-        _spawn_bg(waha_set_typing(norm_phone, True))
-    try:
-        turn = await handle_user_message(
-            db,
-            user=user,
-            text=raw_text,
-            bot_key=active_bot,
-            engine_client=engine_client,
-            channel="whatsapp",
-        )
-        db.commit()
-    except Exception:
-        if send_reply:
-            _spawn_bg(waha_set_typing(norm_phone, False))
-        raise
+    # 10) Natural AI companion chat with humanized typing delay (startTyping -> 1.5s–3.0s -> stopTyping -> send)
+    turn = await handle_user_message(
+        db,
+        user=user,
+        text=raw_text,
+        bot_key=active_bot,
+        engine_client=engine_client,
+        channel="whatsapp",
+    )
+    db.commit()
 
-    reply_out = await _reply(turn.reply_text)
-    if send_reply:
-        _spawn_bg(waha_set_typing(norm_phone, False))
+    reply_out = await _reply(turn.reply_text, humanized=True)
     logger.info(
         "WhatsApp chat handled from=%s bot=%s ok=%s lang=%s send_reply=%s sent=%s",
         norm_phone[-12:],
