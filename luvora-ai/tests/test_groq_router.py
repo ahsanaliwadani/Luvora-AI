@@ -880,8 +880,9 @@ def test_admin_telegram_token_save_mask_and_push_live(client, db, monkeypatch):
 
 def test_admin_unlimited_and_delete_controls(client, db):
     """Admin can grant/revoke lifetime unlimited access and delete tickets, orders, and users with full audit trails."""
+    from app.models.billing import Subscription
     from app.models.support import SubscriptionOrder, SupportTicket
-    from app.models.user import Subscription, TelegramAccount, User
+    from app.models.user import TelegramAccount, User
     from app.services.usage_service import check_daily_quota, seed_default_plans
     from app.services.whatsapp_service import get_or_register_whatsapp_user
 
