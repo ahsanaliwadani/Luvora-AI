@@ -516,7 +516,7 @@ def _build_subscribe_payload(db, user, *, bot_key: str) -> tuple[str, "InlineKey
     ]
     rows: list[list[InlineKeyboardButton]] = []
     for p in plans:
-        if p.code == "admin":
+        if p.code in {"admin", "unlimited"}:
             continue
         price = "Free" if p.price_usd_cents == 0 else f"${p.price_usd_cents / 100:.2f}"
         lines.append(

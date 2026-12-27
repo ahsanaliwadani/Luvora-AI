@@ -909,7 +909,7 @@ async def build_support_ai_reply(
     plans_summary = "; ".join(
         f"{p.name}: {'Free' if (p.price_usd_cents == 0 and getattr(p, 'price_pkr', 0) == 0) else (f'Rs {p.price_pkr} / ${p.price_usd_cents / 100:.2f}' if getattr(p, 'price_pkr', 0) else f'${p.price_usd_cents / 100:.2f}')} ({getattr(p, 'duration_days', 30)}d, {p.daily_message_limit} msgs/day)"
         for p in plans
-        if p.code != "admin"
+        if p.code not in {"admin", "unlimited"}
     )
     methods = list_payment_methods(db, active_only=True)
     methods_summary = "; ".join(

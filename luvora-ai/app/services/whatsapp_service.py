@@ -436,7 +436,7 @@ def format_whatsapp_plans_text(db: Session) -> str:
     plans = list(db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.price_usd_cents.asc())).all())
     lines = ["💎 *Luvora AI VIP Plans*\n"]
     for p in plans:
-        if p.code == "admin":
+        if p.code in {"admin", "unlimited"}:
             continue
         pkr = int(getattr(p, "price_pkr", 0) or 0)
         usd = p.price_usd_cents / 100

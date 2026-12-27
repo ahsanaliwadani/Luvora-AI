@@ -1690,20 +1690,27 @@
       const ch = Array.isArray(u.channels) ? u.channels : [];
       const hasTg = ch.includes("telegram") || Boolean(u.telegram_user_id);
       const hasWa = ch.includes("whatsapp") || Boolean(u.whatsapp_phone);
+      const isUnlimited = Boolean(u.is_unlimited || u.plan === "unlimited" || Number(u.daily_limit || 0) >= 999999);
       const chanBadge = hasTg && hasWa
-        ? `<span class="badge-chip accent">TG+WA</span>`
-        : (hasWa ? `<span class="badge-chip accent">WA</span>` : `<span class="badge-chip">TG</span>`);
+        ? `<span class="badge-chip chan-both">TG+WA</span>`
+        : (hasWa ? `<span class="badge-chip chan-wa">WA</span>` : `<span class="badge-chip chan-tg">TG</span>`);
       const handleParts = [];
       if (hasTg) handleParts.push(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || ""));
       if (hasWa) handleParts.push(u.whatsapp_phone);
       if (!handleParts.length) handleParts.push(u.id.slice(0, 8));
+      const initial = String((u.display_name || "U").trim().charAt(0) || "U").toUpperCase();
       return `
       <tr>
         <td>
-          <div style="font-weight:600;">${escapeHtml(u.display_name || "User")} ${chanBadge} ${u.is_vip ? `<span class="badge-chip accent">VIP</span>` : ""}</div>
-          <div class="muted small mono">${escapeHtml(handleParts.filter(Boolean).join(" · "))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
+          <div class="user-cell">
+            <span class="user-avatar-dot ${hasWa && !hasTg ? "wa" : ""}" aria-hidden="true">${escapeHtml(initial)}</span>
+            <div style="min-width:0;">
+              <div class="user-cell-name">${escapeHtml(u.display_name || "User")} ${chanBadge} ${isUnlimited ? `<span class="badge-chip unlimited">∞ UNLIMITED</span>` : (u.is_vip ? `<span class="badge-chip accent">VIP</span>` : "")}</div>
+              <div class="muted small mono">${escapeHtml(handleParts.filter(Boolean).join(" · "))}${u.referral_count ? ` · ${u.referral_count} ref` : ""}</div>
+            </div>
+          </div>
         </td>
-        <td><span class="${statusClass(u.status)}">${escapeHtml(u.status)}</span></td>
+        <td><span class="status-pill ${statusClass(u.status)}">${escapeHtml(u.status)}</span></td>
         <td>
           <select class="table-select" data-plan-user="${escapeHtml(u.id)}" aria-label="Plan for ${escapeHtml(u.display_name || "user")}">
             ${planOpts.map((p) => `<option value="${escapeHtml(p.code)}" ${u.plan === p.code ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
@@ -1725,15 +1732,17 @@
           </select>
         </td>
         <td class="soft">${escapeHtml(u.selected_character || "—")}</td>
-        <td class="num">${u.messages_today} / ${u.daily_limit}${u.bonus_messages ? ` <span class="muted small">(+${u.bonus_messages})</span>` : ""}</td>
+        <td class="num">${isUnlimited ? `${u.messages_today} / <span class="unlimited-sym">∞</span>` : `${u.messages_today} / ${u.daily_limit}${u.bonus_messages ? ` <span class="muted small">(+${u.bonus_messages})</span>` : ""}`}</td>
         <td class="num">${u.credit_balance}</td>
         <td class="muted small nowrap">${escapeHtml(formatDate(u.last_active_at))}</td>
         <td>
           <div class="row-actions">
             <button class="btn secondary small-btn" type="button" data-user-profile="${escapeHtml(u.id)}">Profile</button>
+            <button class="btn ${isUnlimited ? "unlimited-active" : "unlimited"} small-btn" type="button" data-user-unlimited="${escapeHtml(u.id)}" data-next-unlimited="${isUnlimited ? "0" : "1"}" data-user-name="${escapeHtml(u.display_name || "User")}" title="${isUnlimited ? "Revoke Unlimited Access" : "Grant Lifetime Unlimited Access"}">${isUnlimited ? "Revoke ∞" : "∞ Unlimited"}</button>
             <button class="btn ghost small-btn" type="button" data-credits-user="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}" data-user-bal="${u.credit_balance}">Credits</button>
             <button class="btn ghost small-btn" type="button" data-reset-quota="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Reset</button>
-            <button class="btn ${u.status === "blocked" ? "secondary" : "danger"} small-btn" type="button" data-user-toggle="${escapeHtml(u.id)}" data-next-status="${u.status === "blocked" ? "active" : "blocked"}">${u.status === "blocked" ? "Unban" : "Ban"}</button>
+            <button class="btn ${u.status === "blocked" ? "secondary" : "warn"} small-btn" type="button" data-user-toggle="${escapeHtml(u.id)}" data-next-status="${u.status === "blocked" ? "active" : "blocked"}">${u.status === "blocked" ? "Unban" : "Ban"}</button>
+            <button class="btn danger small-btn" type="button" data-user-delete="${escapeHtml(u.id)}" data-user-name="${escapeHtml(u.display_name || "User")}">Delete</button>
           </div>
         </td>
       </tr>
@@ -1814,14 +1823,14 @@
           `
             <div class="profile-meta-grid">
               <div class="profile-stat"><div class="profile-stat-label">Active Plan</div><div class="profile-stat-val">${escapeHtml((u.plan_name || u.plan).toUpperCase())}</div></div>
-              <div class="profile-stat"><div class="profile-stat-label">Usage Today</div><div class="profile-stat-val">${u.messages_today} / ${u.daily_limit}</div></div>
+              <div class="profile-stat"><div class="profile-stat-label">Usage Today</div><div class="profile-stat-val">${u.is_unlimited ? `${u.messages_today} / ∞` : `${u.messages_today} / ${u.daily_limit}`}</div></div>
               <div class="profile-stat"><div class="profile-stat-label">Bonus Msgs</div><div class="profile-stat-val">+${u.bonus_messages || 0}</div></div>
               <div class="profile-stat"><div class="profile-stat-label">Referrals</div><div class="profile-stat-val">${u.referral_count || 0}</div></div>
             </div>
             <div class="kv-list">
               <div class="kv-row"><span class="kv-key">Telegram</span><span class="kv-val mono">${escapeHtml(u.telegram_username ? "@" + u.telegram_username : String(u.telegram_user_id || "—"))}</span></div>
               <div class="kv-row"><span class="kv-key">WhatsApp</span><span class="kv-val mono">${escapeHtml(u.whatsapp_phone || "—")}</span></div>
-              <div class="kv-row"><span class="kv-key">Plan Expiry</span><span class="kv-val mono">${u.subscription_expires_at ? escapeHtml(formatDate(u.subscription_expires_at)) : "No expiry / Free"}</span></div>
+              <div class="kv-row"><span class="kv-key">Plan Expiry</span><span class="kv-val mono">${u.is_unlimited ? "Lifetime (∞ Never Expires)" : (u.subscription_expires_at ? escapeHtml(formatDate(u.subscription_expires_at)) : "No expiry / Free")}</span></div>
               <div class="kv-row"><span class="kv-key">Credits</span><span class="kv-val mono">${u.credit_balance}</span></div>
             </div>
             <form id="grant-plan-form" class="form-stack" style="padding-top:10px;border-top:1px solid var(--border);">
@@ -1833,15 +1842,60 @@
                 <label class="field"><span>Extend Days</span><input type="number" name="extend_days" min="0" max="3650" value="30" /></label>
                 <label class="field"><span>+Bonus Msgs/Day</span><input type="number" name="bonus_messages" min="0" max="5000" value="0" /></label>
               </div>
-              <div class="modal-actions">
-                <button type="button" class="btn ghost" id="up-memories">Memories</button>
-                <button type="button" class="btn ghost" id="up-export">Export JSON</button>
+              <div class="modal-actions" style="flex-wrap:wrap;justify-content:space-between;">
+                <div class="row-actions wrap">
+                  <button type="button" class="btn ghost small-btn" id="up-memories">Memories</button>
+                  <button type="button" class="btn ghost small-btn" id="up-export">Export JSON</button>
+                  <button type="button" class="btn ${u.is_unlimited ? "unlimited-active" : "unlimited"} small-btn" id="up-unlimited">${u.is_unlimited ? "Revoke Unlimited" : "Grant ∞ Unlimited"}</button>
+                  <button type="button" class="btn danger small-btn" id="up-delete">Delete User</button>
+                </div>
                 <button type="submit" class="btn primary">Grant / Extend Plan</button>
               </div>
             </form>
           `,
           (body) => {
             body.querySelector("#up-memories").addEventListener("click", () => openMemoryInspector(u.id, u.display_name || "User"));
+            body.querySelector("#up-unlimited").addEventListener("click", async () => {
+              try {
+                const next = !u.is_unlimited;
+                await api(`/api/admin/users/${u.id}/unlimited`, {
+                  method: "POST",
+                  body: JSON.stringify({ enabled: next }),
+                });
+                toast(next ? `Granted lifetime Unlimited Access to ${u.display_name || "user"}.` : `Revoked Unlimited Access for ${u.display_name || "user"}.`, "ok");
+                closeModal();
+                renderUsers();
+              } catch (err) {
+                toast(err.message, "err");
+              }
+            });
+            body.querySelector("#up-delete").addEventListener("click", () => {
+              openModal(
+                "Delete User Permanently",
+                `
+                  <div class="alert error">Permanently delete <strong>${escapeHtml(u.display_name || "User")}</strong>? All chats, memories, credits, subscriptions, payment orders, and support tickets for this user will be erased forever.</div>
+                  <div class="modal-actions">
+                    <button type="button" class="btn ghost" id="du-cancel">Cancel</button>
+                    <button type="button" class="btn danger" id="du-confirm">Yes, Delete Permanently</button>
+                  </div>
+                `,
+                (cbody) => {
+                  cbody.querySelector("#du-cancel").addEventListener("click", closeModal);
+                  cbody.querySelector("#du-confirm").addEventListener("click", async (ev) => {
+                    ev.currentTarget.disabled = true;
+                    try {
+                      await api(`/api/admin/users/${u.id}`, { method: "DELETE" });
+                      toast(`Deleted user ${u.display_name || "User"}.`, "ok");
+                      closeModal();
+                      renderUsers();
+                    } catch (err) {
+                      toast(err.message, "err");
+                      ev.currentTarget.disabled = false;
+                    }
+                  });
+                }
+              );
+            });
             body.querySelector("#up-export").addEventListener("click", async () => {
               const data = await api(`/api/admin/users/${u.id}/export`);
               const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -1931,6 +1985,59 @@
         }
       });
     });
+    els.tabContent.querySelectorAll("[data-user-unlimited]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const enable = btn.dataset.nextUnlimited === "1";
+        btn.disabled = true;
+        try {
+          await api(`/api/admin/users/${btn.dataset.userUnlimited}/unlimited`, {
+            method: "POST",
+            body: JSON.stringify({ enabled: enable }),
+          });
+          toast(
+            enable
+              ? `Lifetime Unlimited Access granted to ${btn.dataset.userName}!`
+              : `Unlimited Access revoked for ${btn.dataset.userName}.`,
+            "ok"
+          );
+          renderUsers();
+        } catch (err) {
+          toast(err.message, "err");
+          btn.disabled = false;
+        }
+      });
+    });
+    els.tabContent.querySelectorAll("[data-user-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.userDelete;
+        const uname = btn.dataset.userName || "User";
+        openModal(
+          "Delete User Permanently",
+          `
+            <div class="alert error">Permanently delete <strong>${escapeHtml(uname)}</strong>? All chats, memories, credits, subscriptions, payment orders, and support tickets for this user will be deleted forever.</div>
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" id="du-row-cancel">Cancel</button>
+              <button type="button" class="btn danger" id="du-row-confirm">Delete Permanently</button>
+            </div>
+          `,
+          (cbody) => {
+            cbody.querySelector("#du-row-cancel").addEventListener("click", closeModal);
+            cbody.querySelector("#du-row-confirm").addEventListener("click", async (ev) => {
+              ev.currentTarget.disabled = true;
+              try {
+                await api(`/api/admin/users/${uid}`, { method: "DELETE" });
+                toast(`Deleted user ${uname}.`, "ok");
+                closeModal();
+                renderUsers();
+              } catch (err) {
+                toast(err.message, "err");
+                ev.currentTarget.disabled = false;
+              }
+            });
+          }
+        );
+      });
+    });
     els.tabContent.querySelectorAll("[data-credits-user]").forEach((btn) => {
       btn.addEventListener("click", () => openCreditsModal(btn.dataset.creditsUser, btn.dataset.userName, btn.dataset.userBal));
     });
@@ -1979,7 +2086,7 @@
               ${plans.items.map((p) => `
                 <tr>
                   <td><strong>${escapeHtml(p.name)}</strong><div class="muted small">${escapeHtml(p.description)}</div></td>
-                  <td class="num">${p.daily_message_limit}</td>
+                  <td class="num">${p.daily_message_limit >= 999999 || p.code === "unlimited" ? "∞ Unlimited" : p.daily_message_limit}</td>
                   <td class="num">${p.context_message_limit}</td>
                   <td class="num">${p.memory_item_limit}</td>
                   <td>${p.allow_premium_characters ? "Yes" : "No"}</td>
@@ -4163,7 +4270,7 @@
         </div>
         <div class="queue-list">
           ${filteredOrders.map((o) => `
-            <div class="queue-item">
+            <div class="queue-item status-${escapeHtml(o.status)}">
               <div class="queue-head">
                 <div>
                   <strong>${escapeHtml(o.user_name)}</strong>
@@ -4171,15 +4278,16 @@
                   <div class="small" style="margin-top:4px;">Plan: <strong class="mono">${escapeHtml(o.plan_code.toUpperCase())}</strong> (${o.duration_days}d) · Method: <span class="badge-chip accent">${escapeHtml(o.payment_method)}</span> · Amount: <strong class="mono">${escapeHtml(o.amount_label || (o.amount_pkr ? `Rs ${o.amount_pkr}` : "—"))}</strong>${o.coupon_code ? ` <span class="badge-chip">${escapeHtml(o.coupon_code)}: ${escapeHtml(o.discount_applied)}</span>` : ""}</div>
                   <div class="muted small mono" style="margin-top:4px;">Ref / TRX: <strong style="color:var(--text);">${escapeHtml(o.payment_reference)}</strong></div>
                 </div>
-                <span class="${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status.toUpperCase())}</span>
+                <span class="status-pill ${o.status === "approved" ? "status-ok" : (o.status === "rejected" ? "status-err" : "status-warn")} mono small">${escapeHtml(o.status.toUpperCase())}</span>
               </div>
               <div class="row-actions wrap">
                 ${o.has_proof && o.proof_url ? `<button type="button" class="btn secondary small-btn" data-view-proof="${escapeHtml(o.proof_url)}" data-proof-title="${escapeHtml(o.user_name)} — #${escapeHtml(o.id.slice(0, 8))}">View Screenshot Proof</button>` : ""}
                 ${o.status === "pending" ? `
                   <button type="button" class="btn primary small-btn" data-order-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}">Quick Approve (${o.duration_days}d)</button>
                   <button type="button" class="btn secondary small-btn" data-order-custom-approve="${escapeHtml(o.id)}" data-order-days="${o.duration_days}" data-order-user="${escapeHtml(o.user_name)}" data-order-plan="${escapeHtml(o.plan_code)}">Approve w/ Custom Days</button>
-                  <button type="button" class="btn danger small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
+                  <button type="button" class="btn warn small-btn" data-order-reject="${escapeHtml(o.id)}">Reject</button>
                 ` : (o.admin_note ? `<span class="muted small">Admin Note: ${escapeHtml(o.admin_note)}</span>` : "")}
+                <button type="button" class="btn danger small-btn" data-order-delete="${escapeHtml(o.id)}" data-order-user="${escapeHtml(o.user_name)}" data-order-ref="${escapeHtml(o.payment_reference)}">Delete</button>
               </div>
             </div>
           `).join("") || `<div class="empty-state">No subscription orders match this filter.</div>`}
@@ -4203,7 +4311,7 @@
         </div>
         <div class="queue-list">
           ${filteredTickets.map((t) => `
-            <div class="queue-item">
+            <div class="queue-item status-${escapeHtml(t.status)}">
               <div class="queue-head">
                 <div style="flex:1;min-width:220px;">
                   <strong>${escapeHtml(t.user_name)}</strong>
@@ -4211,11 +4319,12 @@
                   <div class="small" style="margin-top:6px;white-space:pre-wrap;">${escapeHtml(t.message)}</div>
                   ${t.admin_reply ? `<div class="small status-ok" style="margin-top:6px;padding:6px 10px;background:rgba(52,211,153,0.08);border-radius:6px;">Your Reply: ${escapeHtml(t.admin_reply)}</div>` : ""}
                 </div>
-                <span class="${statusClass(t.status)} mono small">${escapeHtml(t.status.toUpperCase())}</span>
+                <span class="status-pill ${statusClass(t.status)} mono small">${escapeHtml(t.status.toUpperCase())}</span>
               </div>
-              <div class="row-actions">
+              <div class="row-actions wrap">
                 <button type="button" class="btn secondary small-btn" data-ticket-reply="${escapeHtml(t.id)}" data-ticket-user="${escapeHtml(t.user_name)}" data-ticket-msg="${escapeHtml(t.message)}">Reply &amp; Notify</button>
                 ${t.status !== "closed" ? `<button type="button" class="btn ghost small-btn" data-ticket-close="${escapeHtml(t.id)}">Close Ticket</button>` : ""}
+                <button type="button" class="btn danger small-btn" data-ticket-delete="${escapeHtml(t.id)}" data-ticket-user="${escapeHtml(t.user_name)}">Delete</button>
               </div>
             </div>
           `).join("") || `<div class="empty-state">No support tickets match this filter.</div>`}
@@ -4302,13 +4411,13 @@
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div>
                   <strong style="font-size:15px;">${escapeHtml(p.name)}</strong>
-                  <div class="muted small mono">${escapeHtml(p.code)} · ${p.duration_days || 30}d</div>
+                  <div class="muted small mono">${escapeHtml(p.code)} · ${p.code === "unlimited" || (p.duration_days || 0) >= 36500 ? "Lifetime" : `${p.duration_days || 30}d`}</div>
                 </div>
                 <strong class="mono">${(p.price_pkr || p.price_usd_cents) ? `${p.price_pkr ? `Rs ${p.price_pkr}` : ""}${p.price_pkr && p.price_usd_cents ? " / " : ""}${p.price_usd_cents ? `$${(p.price_usd_cents / 100).toFixed(2)}` : ""}` : "Free"}</strong>
               </div>
               <div class="muted small">${escapeHtml(p.perks_text || p.description || "No description")}</div>
               <div class="kv-list">
-                <div class="kv-row"><span class="kv-key">Daily Messages</span><span class="kv-val mono">${p.daily_message_limit}</span></div>
+                <div class="kv-row"><span class="kv-key">Daily Messages</span><span class="kv-val mono">${p.daily_message_limit >= 999999 || p.code === "unlimited" ? "∞ Unlimited" : p.daily_message_limit}</span></div>
                 <div class="kv-row"><span class="kv-key">Monthly Credits</span><span class="kv-val mono">${p.monthly_credits}</span></div>
                 <div class="kv-row"><span class="kv-key">Premium Companions</span><span class="kv-val">${p.allow_premium_characters ? "Yes" : "No"}</span></div>
               </div>
@@ -4595,6 +4704,39 @@
       });
     });
 
+    els.tabContent.querySelectorAll("[data-order-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const oid = btn.dataset.orderDelete;
+        const uname = btn.dataset.orderUser || "User";
+        const ref = btn.dataset.orderRef || "";
+        openModal(
+          "Delete Payment Order",
+          `
+            <div class="alert error">Permanently delete payment order from <strong>${escapeHtml(uname)}</strong>${ref ? ` (<span class="mono">${escapeHtml(ref)}</span>)` : ""}? Any uploaded screenshot proof will also be removed.</div>
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" id="od-cancel">Cancel</button>
+              <button type="button" class="btn danger" id="od-confirm">Delete Order</button>
+            </div>
+          `,
+          (cbody) => {
+            cbody.querySelector("#od-cancel").addEventListener("click", closeModal);
+            cbody.querySelector("#od-confirm").addEventListener("click", async (ev) => {
+              ev.currentTarget.disabled = true;
+              try {
+                await api(`/api/admin/billing/orders/${oid}`, { method: "DELETE" });
+                toast("Payment order deleted.", "ok");
+                closeModal();
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+                ev.currentTarget.disabled = false;
+              }
+            });
+          }
+        );
+      });
+    });
+
     // Tickets Workspace listeners
     els.tabContent.querySelectorAll("[data-ticket-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4679,6 +4821,38 @@
         } catch (err) {
           toast(err.message, "err");
         }
+      });
+    });
+
+    els.tabContent.querySelectorAll("[data-ticket-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.dataset.ticketDelete;
+        const uname = btn.dataset.ticketUser || "User";
+        openModal(
+          "Delete Support Ticket",
+          `
+            <div class="alert error">Permanently delete support ticket from <strong>${escapeHtml(uname)}</strong>? This action cannot be undone.</div>
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" id="td-cancel">Cancel</button>
+              <button type="button" class="btn danger" id="td-confirm">Delete Ticket</button>
+            </div>
+          `,
+          (cbody) => {
+            cbody.querySelector("#td-cancel").addEventListener("click", closeModal);
+            cbody.querySelector("#td-confirm").addEventListener("click", async (ev) => {
+              ev.currentTarget.disabled = true;
+              try {
+                await api(`/api/admin/support/tickets/${tid}`, { method: "DELETE" });
+                toast("Support ticket deleted.", "ok");
+                closeModal();
+                renderBilling();
+              } catch (err) {
+                toast(err.message, "err");
+                ev.currentTarget.disabled = false;
+              }
+            });
+          }
+        );
       });
     });
 

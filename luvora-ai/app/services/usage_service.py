@@ -56,7 +56,27 @@ DEFAULT_PLANS: list[dict[str, Any]] = [
         "duration_days": 365,
         "perks_text": "Administrative tier",
     },
+    {
+        "code": "unlimited",
+        "name": "Unlimited (VIP ∞)",
+        "description": "Admin-granted lifetime unlimited access with all companions and deep memory.",
+        "daily_message_limit": 999999,
+        "context_message_limit": 24,
+        "memory_item_limit": 200,
+        "allow_premium_characters": True,
+        "monthly_credits": 0,
+        "price_usd_cents": 0,
+        "price_pkr": 0,
+        "duration_days": 36500,
+        "perks_text": "Unlimited daily messages · All companions · Deep memory · Lifetime",
+    },
 ]
+
+
+def is_unlimited_plan(plan: Plan | None) -> bool:
+    if not plan:
+        return False
+    return plan.code == "unlimited" or int(getattr(plan, "daily_message_limit", 0) or 0) >= 999999
 
 
 def seed_default_plans(db: Session) -> int:
@@ -119,7 +139,7 @@ def assign_plan(
         prev.status = "cancelled"
 
     now = datetime.now(timezone.utc)
-    expires_at = None if plan_code == "free" else now + timedelta(days=days)
+    expires_at = None if plan_code in {"free", "unlimited"} else now + timedelta(days=days)
     sub = Subscription(
         user_id=user_id,
         plan_id=plan.id,
@@ -158,6 +178,8 @@ def get_today_usage(db: Session, user_id: str) -> UsageRecord:
 def check_daily_quota(db: Session, user_id: str) -> tuple[bool, int, int, Plan]:
     plan, sub = get_active_plan_for_user(db, user_id)
     usage = get_today_usage(db, user_id)
+    if is_unlimited_plan(plan):
+        return True, usage.messages_sent, 999999, plan
     bonus = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
     effective_limit = int(plan.daily_message_limit) + max(0, bonus)
     remaining = max(0, effective_limit - usage.messages_sent)
@@ -181,7 +203,7 @@ def extend_or_grant_plan(
 
     now = datetime.now(timezone.utc)
     _, active_sub = get_active_plan_for_user(db, user_id)
-    if active_sub and active_sub.plan_id == plan.id and plan_code != "free":
+    if active_sub and active_sub.plan_id == plan.id and plan_code not in {"free", "unlimited"}:
         base = active_sub.expires_at if active_sub.expires_at else now
         if base.tzinfo is None:
             base = base.replace(tzinfo=timezone.utc)
@@ -212,7 +234,7 @@ def extend_or_grant_plan(
         actor_admin_id=actor_admin_id,
         provider=provider,
     )
-    if bonus_messages > 0:
+    if bonus_messages > 0 and plan_code != "unlimited":
         sub.bonus_messages = max(0, int(bonus_messages))
         db.flush()
     return sub
@@ -374,23 +396,66 @@ def export_user_data(db: Session, user_id: str) -> dict[str, Any]:
     }
 
 
-def delete_user_account(db: Session, user_id: str) -> bool:
-    """Hard-delete a user and all isolated records via cascading foreign keys."""
+def delete_user_account(
+    db: Session,
+    user_id: str,
+    *,
+    actor_admin_id: str | None = None,
+    ip_address: str = "",
+) -> bool:
+    """Hard-delete a user and all isolated records (including payment proofs, orders, and tickets)."""
+    from app.models.support import SubscriptionOrder, SupportTicket
+    from app.models.user import TelegramAccount, UserPreference, WhatsAppAccount
+    from app.services.support_service import resolve_payment_proof_path
+
     user = db.get(User, user_id)
     if not user:
         return False
+
+    display_name = user.display_name or ""
+    wa_phone = user.whatsapp_phone or ""
+
+    # Clean up any uploaded payment proof files safely inside confined upload directory
+    proof_paths = db.scalars(
+        select(SubscriptionOrder.proof_image_path).where(
+            SubscriptionOrder.user_id == user_id,
+            SubscriptionOrder.proof_image_path != "",
+        )
+    ).all()
+    for rel_path in proof_paths:
+        resolved = resolve_payment_proof_path(rel_path)
+        if resolved is not None:
+            try:
+                resolved.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    db.execute(delete(SubscriptionOrder).where(SubscriptionOrder.user_id == user_id))
+    db.execute(delete(SupportTicket).where(SupportTicket.user_id == user_id))
+    db.execute(delete(CreditTransaction).where(CreditTransaction.user_id == user_id))
+    db.execute(delete(UsageRecord).where(UsageRecord.user_id == user_id))
+    db.execute(delete(Subscription).where(Subscription.user_id == user_id))
+    db.execute(delete(UserPreference).where(UserPreference.user_id == user_id))
     db.execute(delete(ConversationSummary).where(ConversationSummary.user_id == user_id))
     db.execute(delete(Message).where(Message.user_id == user_id))
     db.execute(delete(MemoryRecord).where(MemoryRecord.user_id == user_id))
+    db.execute(delete(Conversation).where(Conversation.user_id == user_id))
+    db.execute(delete(TelegramAccount).where(TelegramAccount.user_id == user_id))
+    db.execute(delete(WhatsAppAccount).where(WhatsAppAccount.user_id == user_id))
     db.delete(user)
     db.flush()
     write_audit_log(
         db,
         action="user.deleted",
-        actor_type="user",
-        actor_id=user_id,
+        actor_type="admin" if actor_admin_id else "user",
+        actor_id=actor_admin_id or user_id,
         target_type="user",
         target_id=user_id,
-        details={"method": "self_service_or_admin"},
+        details={
+            "method": "admin_delete" if actor_admin_id else "self_service",
+            "display_name": display_name[:80],
+            "had_whatsapp": bool(wa_phone),
+        },
+        ip_address=ip_address,
     )
     return True

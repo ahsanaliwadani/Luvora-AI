@@ -118,7 +118,7 @@ def _format_plans_text(plans: list[Plan], active_plan: Plan, sub_expiry: str, bi
         f"Active Plan: {active_plan.name} ({sub_expiry})\n",
     ]
     for p in plans:
-        if p.code == "admin" or not p.is_active:
+        if p.code in {"admin", "unlimited"} or not p.is_active:
             continue
         price = _format_plan_price(p)
         badge = " ✓ Current" if p.code == active_plan.code else ""

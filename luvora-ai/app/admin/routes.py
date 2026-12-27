@@ -447,6 +447,7 @@ def list_users(
         usage = db.scalar(select(UsageRecord).where(UsageRecord.user_id == u.id, UsageRecord.usage_date == today))
         char = db.get(Character, u.selected_character_id) if u.selected_character_id else None
         bonus_msgs = int(getattr(sub, "bonus_messages", 0) or 0) if sub else 0
+        is_unlimited = bool(plan.code == "unlimited" or int(plan.daily_message_limit) >= 999999)
         items.append(
             {
                 "id": u.id,
@@ -459,13 +460,14 @@ def list_users(
                 "plan": plan.code,
                 "plan_name": plan.name,
                 "is_vip": is_vip,
+                "is_unlimited": is_unlimited,
                 "has_expired_sub": has_expired,
                 "subscription_expires_at": sub.expires_at.isoformat() if sub and sub.expires_at else None,
                 "bonus_messages": bonus_msgs,
                 "referral_count": int(getattr(u, "referral_count", 0) or 0),
                 "selected_character": char.name if char else None,
                 "messages_today": usage.messages_sent if usage else 0,
-                "daily_limit": int(plan.daily_message_limit) + max(0, bonus_msgs),
+                "daily_limit": 999999 if is_unlimited else int(plan.daily_message_limit) + max(0, bonus_msgs),
                 "credit_balance": u.credit_balance,
                 "preferred_language": u.preferred_language,
                 "response_mode": u.response_mode,
@@ -522,6 +524,94 @@ async def admin_grant_or_extend_plan(
         "bonus_messages": int(getattr(sub, "bonus_messages", 0) or 0),
         "expires_at": sub.expires_at.isoformat() if sub.expires_at else None,
     }
+
+
+@router.post("/users/{user_id}/unlimited")
+async def admin_toggle_unlimited_access(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Grant or revoke lifetime unlimited access for a user (audited)."""
+    from app.services.usage_service import seed_default_plans
+
+    admin, session = auth
+    verify_csrf(request, session)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    enabled = bool(body.get("enabled", True))
+    seed_default_plans(db)
+
+    if enabled:
+        sub = assign_plan(
+            db,
+            user_id=user_id,
+            plan_code="unlimited",
+            days=36500,
+            actor_admin_id=admin.id,
+            provider="admin_unlimited",
+        )
+        action_name = "user.unlimited_granted"
+    else:
+        sub = assign_plan(
+            db,
+            user_id=user_id,
+            plan_code="free",
+            days=30,
+            actor_admin_id=admin.id,
+            provider="admin_unlimited_revoked",
+        )
+        action_name = "user.unlimited_revoked"
+
+    write_audit_log(
+        db,
+        action=action_name,
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        details={"enabled": enabled, "display_name": (user.display_name or "")[:80]},
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "is_unlimited": enabled,
+        "plan_code": "unlimited" if enabled else "free",
+        "subscription_id": sub.id,
+        "expires_at": None,
+    }
+
+
+@router.delete("/users/{user_id}")
+def admin_delete_user(
+    user_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permanently delete a user and all isolated records (orders, proofs, tickets, chats, memories)."""
+    from app.services.usage_service import delete_user_account
+
+    admin, session = auth
+    verify_csrf(request, session)
+    deleted = delete_user_account(
+        db,
+        user_id,
+        actor_admin_id=admin.id,
+        ip_address=request.client.host if request.client else "",
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="User not found.")
+    db.commit()
+    return {"status": "deleted", "user_id": user_id}
 
 
 @router.patch("/users/{user_id}/status")
@@ -3451,6 +3541,51 @@ async def admin_review_subscription_order(
     }
 
 
+@router.delete("/billing/orders/{order_id}")
+def admin_delete_subscription_order(
+    order_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete a payment/subscription order and safely remove any attached proof screenshot file."""
+    from app.services.support_service import resolve_payment_proof_path
+
+    admin, session = auth
+    verify_csrf(request, session)
+    order = db.get(SubscriptionOrder, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Payment order not found.")
+
+    proof_rel = getattr(order, "proof_image_path", "") or ""
+    if proof_rel:
+        resolved = resolve_payment_proof_path(proof_rel)
+        if resolved is not None:
+            try:
+                resolved.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    meta = {
+        "user_id": order.user_id,
+        "plan_code": order.plan_code,
+        "payment_reference": order.payment_reference,
+        "status": order.status,
+    }
+    db.delete(order)
+    write_audit_log(
+        db,
+        action="billing.order_deleted",
+        actor_id=admin.id,
+        target_type="subscription_order",
+        target_id=order_id,
+        details=meta,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"status": "deleted", "id": order_id}
+
+
 @router.get("/billing/promos")
 def admin_list_promo_codes(
     auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
@@ -3674,6 +3809,38 @@ async def admin_reply_support_ticket(
         "admin_reply": ticket.admin_reply,
         "notified": notified,
     }
+
+
+@router.delete("/support/tickets/{ticket_id}")
+def admin_delete_support_ticket(
+    ticket_id: str,
+    request: Request,
+    auth: tuple[AdminUser, AdminSession] = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permanently delete a support ticket (audited)."""
+    admin, session = auth
+    verify_csrf(request, session)
+    ticket = db.get(SupportTicket, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Support ticket not found.")
+    meta = {
+        "user_id": ticket.user_id,
+        "subject": (ticket.subject or "")[:80],
+        "status": ticket.status,
+    }
+    db.delete(ticket)
+    write_audit_log(
+        db,
+        action="support.ticket_deleted",
+        actor_id=admin.id,
+        target_type="support_ticket",
+        target_id=ticket_id,
+        details=meta,
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"status": "deleted", "id": ticket_id}
 
 
 @router.get("/billing/payment-methods")
