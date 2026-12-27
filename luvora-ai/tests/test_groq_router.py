@@ -893,6 +893,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
         db, telegram_user_id=880011, chat_id=880011, first_name="Bilal", username="bilal_test", bot_key="alina"
     )
     wa_user, _ = get_or_register_whatsapp_user(db, whatsapp_phone="923009998877@c.us", push_name="Sana Delete")
+    db.commit()
 
     # 1. Grant lifetime Unlimited Access (CSRF enforced)
     assert client.post(f"/api/admin/users/{tg_user.id}/unlimited", json={"enabled": True}).status_code == 403
@@ -906,6 +907,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     assert grant_resp.json()["plan_code"] == "unlimited"
     assert grant_resp.json()["expires_at"] is None
 
+    db.expire_all()
     sub = db.get(Subscription, grant_resp.json()["subscription_id"])
     assert sub is not None and sub.expires_at is None
 
@@ -963,6 +965,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     del_order = client.delete(f"/api/admin/billing/orders/{order1.id}", headers=csrf)
     assert del_order.status_code == 200
     assert del_order.json()["status"] == "deleted"
+    db.expire_all()
     assert db.get(SubscriptionOrder, order1.id) is None
     assert client.delete(f"/api/admin/billing/orders/{order1.id}", headers=csrf).status_code == 404
 
@@ -970,6 +973,7 @@ def test_admin_unlimited_and_delete_controls(client, db):
     del_ticket = client.delete(f"/api/admin/support/tickets/{ticket1.id}", headers=csrf)
     assert del_ticket.status_code == 200
     assert del_ticket.json()["status"] == "deleted"
+    db.expire_all()
     assert db.get(SupportTicket, ticket1.id) is None
     assert client.delete(f"/api/admin/support/tickets/{ticket1.id}", headers=csrf).status_code == 404
 
