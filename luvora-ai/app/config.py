@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 from functools import lru_cache
@@ -104,6 +105,8 @@ def sync_bot_env_file(bot_key: str, token: str, username: str = "", env_path: Pa
     if clean_un and not _SAFE_USERNAME_RE.match(clean_un):
         clean_un = ""
 
+    if env_path is None and os.environ.get("APP_ENV", "").strip().lower() == "testing":
+        return False
     target = env_path or Path(".env")
     if not target.exists() or not target.is_file():
         return False

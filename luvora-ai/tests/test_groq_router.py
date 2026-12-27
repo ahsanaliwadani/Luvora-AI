@@ -792,7 +792,7 @@ def test_admin_users_channel_separation_and_search(client, db):
     assert st.json()["antiban"]["global_per_minute"] == 30
 
 
-def test_admin_telegram_token_save_mask_and_push_live(client, db, monkeypatch):
+def test_admin_telegram_token_save_mask_and_push_live(client, db, monkeypatch, tmp_path):
     """Admin can update & push Alina/Ryan/Support bot tokens without ever leaking raw tokens."""
     from app.config import clear_bot_token_overrides
     from app.models.admin import AuditLog
@@ -829,9 +829,20 @@ def test_admin_telegram_token_save_mask_and_push_live(client, db, monkeypatch):
     async def fake_register(app_obj, bot_key=None):
         pushed_keys.append(str(bot_key))
 
+    import app.admin.routes as admin_routes_mod
+    from app.config import sync_bot_env_file as real_sync_env
+
+    fake_env = tmp_path / ".env"
+    fake_env.write_text("ALINA_BOT_TOKEN=old_token\nALINA_BOT_USERNAME=OldAlinaBot\n", encoding="utf-8")
+
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
     monkeypatch.setattr(tg_bot_mod, "build_telegram_application", lambda k: _FakeBotApp(k))
     monkeypatch.setattr(tg_bot_mod, "register_bot_commands", fake_register)
+    monkeypatch.setattr(
+        admin_routes_mod,
+        "sync_bot_env_file",
+        lambda k, t, u="": real_sync_env(k, t, u, env_path=fake_env),
+    )
 
     try:
         csrf = _bootstrap_admin(client)
